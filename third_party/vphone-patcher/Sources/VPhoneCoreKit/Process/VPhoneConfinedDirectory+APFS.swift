@@ -132,6 +132,22 @@ extension VPhoneConfinedDirectory {
         }
     }
 
+    /// The same as `apfsWrite`, reading `byteCount` bytes from `fd` instead of a buffer.
+    func apfsWriteDescriptor(_ node: VPhoneAPFSNode, _ relative: String, _ fd: Int32, _ byteCount: Int, mode: mode_t,
+                             owner: (uid: uid_t, gid: gid_t)?) throws {
+        node.image.lock.lock(); defer { node.image.lock.unlock() }
+        let l = try leaf(node, relative)
+        if let e = l.entry, e.type != Self.typeFile {
+            guard apfs_unlink(node.volume, l.dir.id, l.name) == 0 else { throw fail(node, "replace \(relative)") }
+        }
+        guard byteCount >= 0 else { throw VPhoneConfinedDirectoryError.system(relative, EINVAL) }
+        guard apfs_write_file_fd(node.volume, l.dir.id, l.name, fd, byteCount, UInt16(mode & 0o7777),
+                                 owner?.uid ?? 0, owner?.gid ?? 0) == 0 else { throw fail(node, "write \(relative)") }
+        if let owner, let e = l.dir.child(l.name) {
+            guard apfs_chmod(node.volume, e.id, UInt16(mode & 0o7777), owner.uid, owner.gid) == 0 else { throw fail(node, "chown \(relative)") }
+        }
+    }
+
     func apfsOverwrite(_ node: VPhoneAPFSNode, _ relative: String, _ data: Data) throws {
         guard let s = try apfsStatus(node, relative), s.st_mode & S_IFMT == S_IFREG else {
             throw VPhoneConfinedDirectoryError.missing(relative)

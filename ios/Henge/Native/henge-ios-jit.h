@@ -87,6 +87,12 @@ HENGE_EXPORT bool henge_ios_jit_prewarm(size_t bytes);
 /* The high address blocks held for a Mac app's large reservations (Chromium's allocators), handed out once into
    base[2]/bytes[2]: how many, 0 if none. */
 int henge_ios_take_high_room(void **base, size_t *bytes);
+/* Drop those blocks for a stretch of work that has to map a multi-gigabyte file (the dyld cache). The only
+   hole they leave is the 8 GB gap the JIT region's writable view already sits in, and mapping the cache on
+   top of that fails with ENOMEM. Restore puts the same two blocks back. Both are no-ops once QEMU has taken
+   the room. */
+HENGE_EXPORT void henge_ios_jit_yield_high_room(void);
+HENGE_EXPORT void henge_ios_jit_restore_high_room(void);
 HENGE_EXPORT bool henge_ios_jit_prewarm_self(size_t bytes);
 
 /*

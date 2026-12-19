@@ -7,6 +7,13 @@ import VPhoneCoreKit
 import VPhonePatchKit
 import VPhoneSign
 
+#if os(iOS)
+@_silgen_name("henge_ios_jit_yield_high_room")
+private func hengeIOSYieldHighRoom()
+@_silgen_name("henge_ios_jit_restore_high_room")
+private func hengeIOSRestoreHighRoom()
+#endif
+
 /// Host-side JB system installation. The VM must be off: all writes go to its
 /// mounted Disk.img, while the source IPSWs and any other VM stay untouched.
 ///
@@ -2076,6 +2083,14 @@ public struct VPhoneCustomFirmwareInstaller {
                 print("  [·] \(id): unsupported binary layout; no writes: \(error)")
             }
         }
+        // The launch-time JIT holds leave one ~6 GB hole, and the cache's writable
+        // alias already sits in it. Mapping every dyld chunk into that hole fails
+        // with "system error 12" (ENOMEM). Give the hole back for this stretch;
+        // the holds return before anything boots.
+        #if os(iOS)
+        hengeIOSYieldHighRoom()
+        defer { hengeIOSRestoreHighRoom() }
+        #endif
         if on(cacheKey) {
             try probeGLES(cacheKey) {
                 _ = try DyldSharedCacheMetalCacheReusePatcher.patch(

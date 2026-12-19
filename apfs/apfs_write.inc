@@ -1003,20 +1003,51 @@ static WTree eref_wtree(ApfsVolume *v) {
     return t;
 }
 
-/* Writes data to newly allocated blocks and records the extents for stream id. */
-static int write_stream(ApfsVolume *v, uint64_t id, const uint8_t *data, size_t len, uint64_t *alloced) {
+/* Writes data to newly allocated blocks and records the extents for stream id.
+   `data` is the bytes, or NULL when they are read from `fd` (already at offset 0) so a multi-gigabyte
+   file is never held in one buffer. */
+static int write_stream(ApfsVolume *v, uint64_t id, const uint8_t *data, int fd, size_t len, uint64_t *alloced) {
     ApfsContainer *c = v->c;
     uint64_t blocks = (len + c->bs - 1) / c->bs, done = 0;
     *alloced = 0;
-    uint8_t *pad = calloc(1, c->bs);
+    size_t chunk = 1u << 20;
+    if (chunk < c->bs || chunk % c->bs) chunk = c->bs;
+    uint8_t *pad = calloc(1, data ? c->bs : chunk);
+    if (!pad) return -1;
+    if (!data && fd >= 0 && lseek(fd, 0, SEEK_SET) < 0) { free(pad); return -1; }
     while (done < blocks) {
         uint64_t start, got;
         if (alloc_run(c, blocks - done, &start, &got)) { free(pad); return -1; }
         v->alloced += got;
         uint64_t bytes = got * c->bs, have = len - done * c->bs;
         if (have > bytes) have = bytes;
-        if (pwrite(c->fd, data + done * c->bs, have, (off_t)(c->base + start * c->bs)) != (ssize_t)have) { free(pad); return werr(c, "write failed"); }
-        if (have < bytes) pwrite(c->fd, pad, (size_t)(bytes - have), (off_t)(c->base + start * c->bs + have));
+        if (data) {
+            if (pwrite(c->fd, data + done * c->bs, have, (off_t)(c->base + start * c->bs)) != (ssize_t)have) { free(pad); return werr(c, "write failed"); }
+            if (have < bytes) pwrite(c->fd, pad, (size_t)(bytes - have), (off_t)(c->base + start * c->bs + have));
+        } else {
+            uint64_t filled = 0;
+            while (filled < bytes) {
+                size_t piece = chunk;
+                if (filled + piece > bytes) piece = (size_t)(bytes - filled);
+                size_t want = 0;
+                if (filled < have) {
+                    want = piece;
+                    if (filled + want > have) want = (size_t)(have - filled);
+                }
+                if (want < piece) memset(pad, 0, piece);
+                size_t gotb = 0;
+                while (gotb < want) {
+                    ssize_t n = read(fd, pad + gotb, want - gotb);
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) { free(pad); return werr(c, "read failed"); }
+                    gotb += (size_t)n;
+                }
+                if (pwrite(c->fd, pad, piece, (off_t)(c->base + start * c->bs + filled)) != (ssize_t)piece) {
+                    free(pad); return werr(c, "write failed");
+                }
+                filled += piece;
+            }
+        }
         uint64_t logical = done * c->bs;
         if (v->fext_root) {
             uint8_t k[16], val[16];
@@ -1146,8 +1177,8 @@ static int rawx_cb(const uint8_t *k, uint16_t kl, const uint8_t *val, uint16_t v
     return 1;
 }
 
-int apfs_write_file(ApfsVolume *v, uint64_t parent, const char *name, const uint8_t *data, size_t len, uint16_t mode,
-                    uint32_t uid, uint32_t gid) {
+static int write_file(ApfsVolume *v, uint64_t parent, const char *name, const uint8_t *data, int fd, size_t len,
+                      uint16_t mode, uint32_t uid, uint32_t gid) {
     if (v->c->w && cache_trim(v->c)) return werr(v->c, "write failed");
     ChildFind f = {name, 0, 0, 0};
     if (apfs_readdir(v, parent, child_cb, &f)) return werr(v->c, "no directory %llu", (unsigned long long)parent);
@@ -1161,7 +1192,7 @@ int apfs_write_file(ApfsVolume *v, uint64_t parent, const char *name, const uint
         uint64_t stream = rd64(rf.v + 8);
         /* the new contents first, in a stream of their own: a failure leaves the old file as it was */
         uint64_t fresh = v->next_obj_id++;
-        if (write_stream(v, fresh, data, len, &alloced) || stream_id_put(v, fresh, len)) return -1;
+        if (write_stream(v, fresh, data, fd, len, &alloced) || stream_id_put(v, fresh, len)) return -1;
         /* then the old contents go: their extents, references and (unless a snapshot keeps them) blocks,
            and a resource fork kept as its own stream */
         if (drop_stream(v, stream)) return -1;
@@ -1179,12 +1210,22 @@ int apfs_write_file(ApfsVolume *v, uint64_t parent, const char *name, const uint
         return inode_put(v, val, vl, id, 1);
     }
     id = v->next_obj_id++;
-    if (write_stream(v, id, data, len, &alloced)) return -1;
+    if (write_stream(v, id, data, fd, len, &alloced)) return -1;
     if (stream_id_put(v, id, len)) return -1;
     uint16_t vl = inode_val(val, parent, id, (uint16_t)(0100000 | (mode & 07777)), uid, gid, 1, 1, len, alloced, name);
     if (inode_put(v, val, vl, id, 0) || add_entry(v, parent, name, id, 8)) return -1;
     v->files_added++;
     return 0;
+}
+
+int apfs_write_file(ApfsVolume *v, uint64_t parent, const char *name, const uint8_t *data, size_t len, uint16_t mode,
+                    uint32_t uid, uint32_t gid) {
+    return write_file(v, parent, name, data, -1, len, mode, uid, gid);
+}
+
+int apfs_write_file_fd(ApfsVolume *v, uint64_t parent, const char *name, int fd, size_t len, uint16_t mode,
+                       uint32_t uid, uint32_t gid) {
+    return write_file(v, parent, name, NULL, fd, len, mode, uid, gid);
 }
 
 /* An extended attribute kept in the record (up to 3804 bytes). */

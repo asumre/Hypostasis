@@ -70,6 +70,9 @@ int apfs_mkdirs(ApfsVolume *v, const char *path, uint16_t mode, uint32_t uid, ui
 /* Creates the file, or replaces an existing one's contents (and drops its compression). */
 int apfs_write_file(ApfsVolume *v, uint64_t parent, const char *name, const uint8_t *data, size_t len, uint16_t mode,
                     uint32_t uid, uint32_t gid);
+/* The same, reading `len` bytes from `fd` a block at a time. The file is not held in memory. */
+int apfs_write_file_fd(ApfsVolume *v, uint64_t parent, const char *name, int fd, size_t len, uint16_t mode,
+                       uint32_t uid, uint32_t gid);
 int apfs_set_xattr(ApfsVolume *v, uint64_t id, const char *name, const uint8_t *data, size_t len);
 int apfs_symlink(ApfsVolume *v, uint64_t parent, const char *name, const char *target, uint32_t uid, uint32_t gid);
 int apfs_readlink(ApfsVolume *v, uint64_t id, char *out, size_t len);

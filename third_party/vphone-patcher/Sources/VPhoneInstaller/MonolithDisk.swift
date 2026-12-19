@@ -2,6 +2,7 @@
 // eject) answered by Monolith's own APFS code instead of macOS. The installer asks the same questions
 // and gets answers in the same form; volumes it "mounts" are VPhoneAPFSImage volumes, and eject writes
 // the changes. On iOS this is the only way; on a Mac, MONOLITH_APFS=1 (or monolith-fw) selects it.
+import Darwin
 import Foundation
 import MonolithAPFS
 import VPhoneCoreKit
@@ -95,7 +96,12 @@ final class MonolithDisk: @unchecked Sendable {
                 if let stamp = stamps[name], let now = attributes[.modificationDate] as? Date, now == stamp { continue }
                 let mode = (try source.status(name)).map { $0.st_mode & 0o7777 } ?? 0o644
                 let owner = (try source.status(name)).map { ($0.st_uid, $0.st_gid) } ?? (0, 0)
-                try source.writeFile(name, contents: Data(contentsOf: file, options: .alwaysMapped), mode: mode, owner: owner)
+                let fd = open(file.path, O_RDONLY | O_CLOEXEC)
+                guard fd >= 0 else { throw VPhoneConfinedDirectoryError.system(name, errno) }
+                defer { close(fd) }
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_size >= 0 else { throw VPhoneConfinedDirectoryError.system(name, errno) }
+                try source.writeFile(fromDescriptor: fd, byteCount: Int(info.st_size), relative: name, mode: mode, owner: owner)
                 written += 1
             }
             try? FileManager.default.removeItem(at: url)

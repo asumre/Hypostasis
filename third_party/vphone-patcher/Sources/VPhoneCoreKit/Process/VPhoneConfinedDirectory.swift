@@ -416,6 +416,20 @@ public final class VPhoneConfinedDirectory: Sendable {
         }
     }
 
+    /// Install the bytes of an open file without reading them all first. The image
+    /// path copies a block at a time; a real directory still has to be written
+    /// through `writeFile`.
+    public func writeFile(
+        fromDescriptor fd: Int32,
+        byteCount: Int,
+        relative: String,
+        mode: mode_t,
+        owner: (uid: uid_t, gid: gid_t)? = nil,
+    ) throws {
+        guard let apfs else { throw VPhoneConfinedDirectoryError.system(relative, ENOTSUP) }
+        try apfsWriteDescriptor(apfs, relative, fd, byteCount, mode: mode, owner: owner)
+    }
+
     /// Replace the contents of the regular file at `relative` in place. The
     /// inode, its mode and owner stay, so every hard link to it gets `data`
     /// too: for a file shared on purpose. `writeFile` gives a name its own file.
