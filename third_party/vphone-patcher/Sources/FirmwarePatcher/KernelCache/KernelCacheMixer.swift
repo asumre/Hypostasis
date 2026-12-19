@@ -50,7 +50,7 @@ public final class KernelCacheMixer {
     }
 
     /// Bump when the steps change, so cached mixes are rebuilt.
-    static let revision = 13
+    static let revision = 14
 
     /// Legacy source-compatibility constant. Native extraction does not read it.
     public static let ipswEnvironmentVariable = "VPHONE_IPSW"
@@ -434,10 +434,12 @@ public final class KernelCacheMixer {
             payload = stubs.payload
             changed = true
         }
-        guard changed else { return im4pData }
+        guard changed else { return try KernelCachePAYP.replacing(in: im4pData) }
         let url = work.appending(path: "finalized.im4p")
         try IM4PHandler.save(patchedData: payload, originalIM4P: im4p, to: url)
-        return try Data(contentsOf: url)
+        // Saving a kernelcache writes the payload back uncompressed. iBoot and
+        // SPTM load the LZFSE container Apple ships, so pack it again.
+        return try KernelCachePAYP.replacing(in: try Data(contentsOf: url))
     }
 
     /// Extract natively. A kernelcache whose kexts carry no DTPlatformBuild

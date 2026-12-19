@@ -11,13 +11,18 @@ import Img4tool
 import VPhonePatchKit
 
 enum KernelCachePAYP {
-    /// The IM4P with PAYP rebuilt from `collection`. An image whose PAYP
-    /// already matches is returned unchanged.
+    /// The IM4P with PAYP rebuilt from `collection`, LZFSE-compressed the way
+    /// Apple and kmutil ship a kernelcache. An image that already matches is
+    /// returned unchanged. iBoot records the loaded size from that container;
+    /// an uncompressed mix can start and still leave SPTM's first free page
+    /// inside the kernelcache, and the first `pmap_enter` then fails.
     static func replacing(in im4pData: Data) throws -> Data {
         let im4p = try IM4P(im4pData)
         let collection = try im4p.payload()
         let payp = try encode(collection: collection)
-        if let start = IM4PHandler.payloadPropertiesStart(in: im4pData),
+        let compressed = im4pData.range(of: Data("bvx2".utf8)) != nil
+        if compressed,
+           let start = IM4PHandler.payloadPropertiesStart(in: im4pData),
            Data(im4pData[start...]) == payp
         {
             return im4pData
@@ -26,7 +31,7 @@ enum KernelCachePAYP {
             fourcc: im4p.fourcc,
             description: im4p.description,
             payload: collection,
-            compression: nil,
+            compression: "lzfse",
         ).data
         return try IM4PHandler.appendingPayloadProperties(payp, to: rebuilt)
     }
@@ -41,10 +46,13 @@ enum KernelCachePAYP {
             return segment
         }
         let text = try segment("__TEXT")
+        let prelinkText = try segment("__PRELINK_TEXT")
+        let dataConst = try segment("__DATA_CONST")
         let sptm = try segment("__DATA_SPTM")
         let exec = try segment("__TEXT_EXEC")
         let boot = try segment("__TEXT_BOOT_EXEC")
         let prelink = try segment("__PRELINK_INFO")
+        let data = try segment("__DATA")
         let linkedit = try segment("__LINKEDIT")
         guard let thread = image.unixThread, thread.bytes.count >= 280 else {
             throw PatcherError.invalidFormat("the mixed kernelcache has no entry point")
@@ -68,11 +76,14 @@ enum KernelCachePAYP {
         ]
         // The ranges have to tile the file the way the stock caches do.
         // A layout that does not is not one iBoot will map.
-        guard sptm.fileOffset + sptm.fileSize == exec.fileOffset,
-              exec.fileOffset + exec.fileSize == boot.fileOffset,
-              boot.fileOffset + boot.fileSize == prelink.fileOffset,
-              prelink.fileOffset < linkedit.fileOffset,
-              linkedit.fileOffset + linkedit.fileSize <= UInt64(collection.count),
+        let ordered = [text, prelinkText, dataConst, sptm, exec, boot, prelink, data, linkedit]
+        let tiled = zip(ordered, ordered.dropFirst()).allSatisfy { current, next in
+            current.fileOffset + current.fileSize == next.fileOffset
+        }
+        let placed = ordered.allSatisfy { $0.fileOffset == $0.address - text.address && $0.fileSize == $0.memorySize }
+        guard text.fileOffset == 0, text.fileSize == 0x4000,
+              tiled, placed,
+              linkedit.fileOffset + linkedit.fileSize == UInt64(collection.count),
               entry >= boot.address, entry < boot.address + boot.memorySize
         else {
             throw PatcherError.invalidFormat(

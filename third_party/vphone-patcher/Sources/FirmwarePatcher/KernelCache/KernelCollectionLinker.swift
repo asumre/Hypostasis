@@ -59,6 +59,7 @@ enum KernelCollectionLinker {
             infoAddress: tail.infoAddress, infoReserve: reserved,
         )
         print("  [kc] collection \(collection.count) bytes")
+        try validateFileset(collection, base: base)
         return try wrap(collection, original: original)
     }
 
@@ -650,7 +651,7 @@ enum KernelCollectionLinker {
         }
         file.replaceSubrange(Int(infoOffset) ..< Int(infoOffset) + info.count, with: info)
 
-        let fixupBlob = chainedFixups(fixups, base: base, segments: collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original))
+        let fixupBlob = try chainedFixups(fixups, base: base, segments: collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original))
         let fixupAddress = align(base + UInt64(file.count), 8)
         let fixupOffset = fixupAddress - base
         if Int(fixupOffset) + fixupBlob.count > file.count {
@@ -658,7 +659,7 @@ enum KernelCollectionLinker {
         }
         file.replaceSubrange(Int(fixupOffset) ..< Int(fixupOffset) + fixupBlob.count, with: fixupBlob)
         // Pointer slots hold the chain encoding, which the collection fixup walk reads.
-        encodeChains(&file, fixups: fixups, base: base)
+        try encodeChains(&file, fixups: fixups, base: base)
 
         let segments = collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original, linkeditEnd: fixupOffset + UInt64(fixupBlob.count))
         let header = collectionHeader(
@@ -753,7 +754,9 @@ enum KernelCollectionLinker {
         try retargetSymbols(&file, item: item, base: base)
 
         for (address, rebase) in image.rebases {
-            guard let placedAddress = remap(address, in: item) else { continue }
+            guard let placedAddress = remap(address, in: item) else {
+                throw PatcherError.invalidFormat("\(image.identifier) fixup at 0x\(String(address, radix: 16)) is outside the placed image")
+            }
             // Targets stay at their standalone addresses until every image is placed.
             fixups.append((placedAddress, rebase.target, rebase.auth, rebase.owner))
         }
@@ -1082,7 +1085,7 @@ enum KernelCollectionLinker {
     static let collectionPageSize: UInt64 = 0x4000
     static let collectionPointerFormat: UInt16 = 8
 
-    static func chainedFixups(_ fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64, segments: [KDKMachO.Segment]) -> [UInt8] {
+    static func chainedFixups(_ fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64, segments: [KDKMachO.Segment]) throws -> [UInt8] {
         let sites = fixups.sorted { $0.address < $1.address }
         var starts: [UInt8] = []
         starts.appendLE(UInt32(segments.count))
@@ -1092,7 +1095,6 @@ enum KernelCollectionLinker {
             let inSegment = sites.filter { $0.address >= segment.address && $0.address < segment.address + segment.memorySize }
             guard pages > 0, pages <= Int(UInt16.max), !inSegment.isEmpty else { continue }
             var pageStarts = [UInt16](repeating: 0xFFFF, count: pages)
-            var overflow: [UInt16] = []
             for page in 0 ..< pages {
                 let pageAddress = segment.address + UInt64(page) * collectionPageSize
                 let pageSites = inSegment.filter { $0.address >= pageAddress && $0.address < pageAddress + collectionPageSize }
@@ -1106,21 +1108,21 @@ enum KernelCollectionLinker {
                 }
                 if chains.count == 1 {
                     pageStarts[page] = chains[0]
-                } else if overflow.count < 0x8000 {
-                    pageStarts[page] = 0x8000 | UInt16(overflow.count)
-                    chains[chains.count - 1] |= 0x8000
-                    overflow += chains
+                } else {
+                    // This kernel's collection slide stops at a page with more
+                    // than one chain start, and the caller ignores that failure.
+                    throw PatcherError.invalidFormat("kernelcache fixup page needs more than one chain")
                 }
             }
             starts.pad(to: 8)
             starts.setLE(UInt32(starts.count), at: 4 + index * 4)
-            starts.appendLE(UInt32(22 + 2 * (pageStarts.count + overflow.count)))
+            starts.appendLE(UInt32(22 + 2 * pageStarts.count))
             starts.appendLE(UInt16(collectionPageSize))
             starts.appendLE(collectionPointerFormat)
             starts.appendLE(segment.address - base)
             starts.appendLE(UInt32(0))
             starts.appendLE(UInt16(pageStarts.count))
-            for start in pageStarts + overflow { starts.appendLE(start) }
+            for start in pageStarts { starts.appendLE(start) }
         }
         var out: [UInt8] = []
         for word: UInt32 in [0, 32, 32 + UInt32(starts.count), 32 + UInt32(starts.count), 0, 1, 0] {
@@ -1132,10 +1134,15 @@ enum KernelCollectionLinker {
         return out
     }
 
-    static func encodeChains(_ file: inout [UInt8], fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64) {
+    static func encodeChains(_ file: inout [UInt8], fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64) throws {
         let sites = fixups.sorted { $0.address < $1.address }
         for (index, site) in sites.enumerated() {
-            guard site.address >= base, let offset = Int(exactly: site.address - base), offset + 8 <= file.count else { continue }
+            guard site.address >= base, let offset = Int(exactly: site.address - base), offset + 8 <= file.count else {
+                throw PatcherError.invalidFormat("kernelcache fixup at 0x\(String(site.address, radix: 16)) is outside the collection")
+            }
+            guard site.target >= base else {
+                throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(site.target, radix: 16)) landed below the collection")
+            }
             var next: UInt64 = 0
             if index + 1 < sites.count {
                 let delta = sites[index + 1].address - site.address
@@ -1147,7 +1154,7 @@ enum KernelCollectionLinker {
             // target:30, cache level 0, PAC bits 32...50, next:12, auth:1.
             // Target 0 means the collection header. Callers leave NULL slots out
             // of this list, so every site here names a real address.
-            let field = site.target < base ? 0 : site.target - base
+            let field = site.target - base
             var word = (next & 0xFFF) << 51
             word |= field & 0x3FFF_FFFF
             if let auth = site.auth {
@@ -1158,6 +1165,69 @@ enum KernelCollectionLinker {
     }
 
     // MARK: - Wrap
+
+    /// The fileset rules SPTM boot reads before the first VM allocation.
+    /// A kernel that misses them reaches `pmap_steal_memory` and panics when
+    /// the first page cannot be mapped.
+    static func validateFileset(_ collection: Data, base: UInt64) throws {
+        let image = try KDKKernelCollection(collection)
+        guard let entry = image.entries.first(where: { $0.identifier == "com.apple.kernel" }) else {
+            throw PatcherError.invalidFormat("the mixed kernelcache has no kernel fileset entry")
+        }
+        let kernel = try KDKImage(entry: entry, in: image)
+        guard kernel.header.flags & KDKMachO.mhDylibInCache != 0 else {
+            throw PatcherError.invalidFormat("the mixed kernel is not marked as part of the fileset")
+        }
+        guard kernel.commands.first?.segment?.name == "__TEXT" else {
+            throw PatcherError.invalidFormat("the mixed kernel's first load command is not __TEXT")
+        }
+        func kernelSegment(_ name: String) throws -> KDKMachO.Segment {
+            guard let segment = kernel.segments.first(where: { $0.name == name }) else {
+                throw PatcherError.invalidFormat("the mixed kernel has no \(name) segment")
+            }
+            return segment
+        }
+        func collectionSegment(_ name: String) throws -> KDKMachO.Segment {
+            guard let segment = image.segments.first(where: { $0.name == name }) else {
+                throw PatcherError.invalidFormat("the mixed kernelcache has no \(name) segment")
+            }
+            return segment
+        }
+        let last = try kernelSegment("__LAST")
+        let lastConst = try kernelSegment("__LASTDATA_CONST")
+        let prelinkData = try kernelSegment("__PRELINK_DATA")
+        let prelinkText = try kernelSegment("__PRELINK_TEXT")
+        let prelinkInfo = try kernelSegment("__PRELINK_INFO")
+        let textExec = try collectionSegment("__TEXT_EXEC")
+        let dataConst = try collectionSegment("__DATA_CONST")
+        let data = try collectionSegment("__DATA")
+        guard last.address >= textExec.address, last.address + last.memorySize <= textExec.address + textExec.memorySize else {
+            throw PatcherError.invalidFormat("the mixed kernel __LAST is outside the collection __TEXT_EXEC")
+        }
+        guard lastConst.memorySize > 0,
+              lastConst.address >= dataConst.address,
+              lastConst.address + lastConst.memorySize <= dataConst.address + dataConst.memorySize
+        else {
+            throw PatcherError.invalidFormat("the mixed kernel __LASTDATA_CONST is outside the collection __DATA_CONST")
+        }
+        guard prelinkData.memorySize == 0, prelinkData.address >= data.address, prelinkData.address < data.address + data.memorySize else {
+            throw PatcherError.invalidFormat("the mixed kernel __PRELINK_DATA is outside the collection __DATA")
+        }
+        guard prelinkText.memorySize == 0, prelinkInfo.memorySize == 0 else {
+            throw PatcherError.invalidFormat("the mixed kernel prelink segments are not empty")
+        }
+        for item in image.entries {
+            let loaded = try KDKImage(entry: item, in: image)
+            guard loaded.header.flags & KDKMachO.mhDylibInCache != 0 else {
+                throw PatcherError.invalidFormat("\(item.identifier) is not marked as part of the fileset")
+            }
+            if let link = loaded.segments.first(where: { $0.name == "__LINKEDIT" }), link.fileOffset != 0 || link.memorySize != 0 {
+                guard link.address >= link.fileOffset, link.address - link.fileOffset == base else {
+                    throw PatcherError.invalidFormat("\(item.identifier) __LINKEDIT does not share the collection base")
+                }
+            }
+        }
+    }
 
     static func wrap(_ payload: Data, original: Data) throws -> Data {
         let container: Data

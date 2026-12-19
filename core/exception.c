@@ -115,7 +115,7 @@ static void hv_report_kernel_panic(HvCpu *cpu) {
                 while (p + n < end && n < 3000 && p[n] && (p[n] == '\n' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
                 /* The kernel image holds the printf formats and other static
                    "panic:" strings. A real panic names the CPU and the caller. */
-                if (n > 40 && !memchr(p, '%', n) && memmem(p, n, "caller ", 7)) {
+                if (n > 40 && !memchr(p, '%', n) && (memmem(p, n, "caller ", 7) || memmem(p, n, "map_addr=", 9))) {
                     char out[2401];
                     size_t len = 0;
                     for (size_t j = 0; j < n && len < 2400; j++) {
@@ -170,6 +170,12 @@ void hv_raise_undef(HvCpu *cpu, uint64_t pc) {
             return;
         }
         hv_report_kernel_panic(cpu);
+        if (cpu->m->log) {
+            fprintf(stderr, "hengevm: panic registers x0 %llx x1 %llx x2 %llx x3 %llx lr %llx sp %llx\n",
+                    (unsigned long long)cpu->x[0], (unsigned long long)cpu->x[1],
+                    (unsigned long long)cpu->x[2], (unsigned long long)cpu->x[3],
+                    (unsigned long long)cpu->x[30], (unsigned long long)cpu->sp);
+        }
         hv_machine_halt(cpu->m, HV_HALT_PANIC);
     }
     hv_raise_sync(cpu, HV_EC_UNKNOWN, 0, 0, pc);
