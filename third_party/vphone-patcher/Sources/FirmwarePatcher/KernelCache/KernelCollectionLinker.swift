@@ -313,9 +313,13 @@ enum KernelCollectionLinker {
     /// no longer ends where `__PRELINK_INFO` begins.
     static func collectionSegment(for name: String) -> String? {
         switch name {
-        case "__TEXT", "__PRELINK_TEXT", "__DATA_CONST", "__DATA_SPTM",
+        case "__PRELINK_TEXT", "__DATA_CONST", "__DATA_SPTM",
              "__TEXT_EXEC", "__TEXT_BOOT_EXEC", "__PRELINK_INFO", "__DATA", "__LINKEDIT":
             return name
+        case "__TEXT":
+            // Fileset boot reads kext and kernel __TEXT from the collection's
+            // __PRELINK_TEXT. The collection __TEXT segment is only the header.
+            return "__PRELINK_TEXT"
         case "__LASTDATA_CONST":
             return "__DATA_CONST"
         case "__KLD", "__LAST":
@@ -425,7 +429,22 @@ enum KernelCollectionLinker {
         cursor += align(UInt64(prelinkSize), KDKMachO.pageSize)
 
         var finished: [Placed] = []
-        for item in placed where !item.image.codeless && item.image.commands.contains(where: { $0.segment?.name == "__TEXT" }) {
+        // Kernel data comes first. The kernel's empty __PRELINK_DATA marks where
+        // kext data starts, and the fileset boot path measures kext data from
+        // that address to the end of the collection __DATA segment.
+        if let kernel = placed.first, !kernel.image.codeless {
+            var current = try placeSegments(in: "__DATA", of: kernel, at: &cursor, base: base)
+            if let prelinkData = kernel.image.commands.compactMap(\.segment).first(where: { $0.name == "__PRELINK_DATA" }) {
+                cursor = align(cursor, KDKMachO.pageSize)
+                var segment = prelinkData
+                segment.address = cursor
+                segment.fileOffset = cursor - base
+                current.slide["__PRELINK_DATA"] = cursor &- prelinkData.address
+                current.segments.append(segment)
+            }
+            finished.append(current)
+        }
+        for item in placed.dropFirst() where !item.image.codeless && item.image.commands.contains(where: { $0.segment?.name == "__TEXT" }) {
             finished.append(try placeSegments(in: "__DATA", of: item, at: &cursor, base: base))
         }
         // Header-only kexts sit at the start of __LINKEDIT, before the real
@@ -849,6 +868,11 @@ enum KernelCollectionLinker {
     ) -> [KDKMachO.Segment] {
         var segments: [KDKMachO.Segment] = []
         for name in collectionSegmentOrder {
+            if name == "__TEXT" {
+                // Header only. Image __TEXT lives in __PRELINK_TEXT.
+                segments.append(segment(name: name, address: base, size: 0x4000, file: 0, prot: 1, original: original))
+                continue
+            }
             if name == "__PRELINK_INFO" {
                 segments.append(segment(name: name, address: infoAddress, size: align(infoSize, KDKMachO.pageSize), file: infoAddress - base, prot: 1, original: original))
                 continue

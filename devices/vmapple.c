@@ -41,7 +41,8 @@ static void pvpanic_report_text(HvVmapple *b) {
             p = hit;
             size_t n = 0;
             while (p + n < end && n < 3000 && (p[n] == '\n' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
-            if (n > 40) {
+            /* Skip the printf formats stored in the kernel image. */
+            if (n > 40 && !memchr(p, '%', n)) {
                 /* The log goes on past NULs (backtrace, kexts): print what reads as text. */
                 char out[6001];
                 size_t j = 0;

@@ -113,7 +113,9 @@ static void hv_report_kernel_panic(HvCpu *cpu) {
                 p = hit;
                 size_t n = 0;
                 while (p + n < end && n < 3000 && (p[n] == '\n' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
-                if (n > 40) {
+                /* The kernel image holds the printf formats, including
+                   "panic(cpu %u caller". A real panic has the values filled in. */
+                if (n > 40 && !memchr(p, '%', n)) {
                     char out[2401];
                     size_t len = 0;
                     for (size_t j = 0; j < 2400 && p + j < end && len < 2400; j++) {
