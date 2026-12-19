@@ -113,7 +113,7 @@ public final class KernelCacheMixer {
         let mixer = try KernelCacheMixer(recipes: .locate(), verbose: false)
         let state = try mixer.state(for: input)
         guard state != .mixed else { return }
-        guard KernelCollectionLinker.linksInProcess || (try geteuid() == 0) || mixer.linksRemotely(input) else {
+        guard KernelCollectionLinker.linksInProcess || geteuid() == 0 || (try mixer.linksRemotely(input)) else {
             throw PatcherError.invalidFormat(linkInstructions(staged: state == .staged))
         }
         if state == .missing, geteuid() == 0 {
@@ -157,7 +157,7 @@ public final class KernelCacheMixer {
             log("  [kc] using the cached mix \(paths.mixed.path)")
             return data
         }
-        guard KernelCollectionLinker.linksInProcess || (try geteuid() == 0) || linksRemotely(input) else {
+        guard KernelCollectionLinker.linksInProcess || geteuid() == 0 || (try linksRemotely(input)) else {
             throw PatcherError.invalidFormat(Self.linkInstructions(staged: Self.isStaged(paths.staged)))
         }
         if !Self.isStaged(paths.staged) {

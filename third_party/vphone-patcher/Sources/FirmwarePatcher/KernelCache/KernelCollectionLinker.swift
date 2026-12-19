@@ -277,7 +277,7 @@ enum KernelCollectionLinker {
         let kexts = Array(images.dropFirst())
         var cursor = base
         // Leave room for the collection header at the start of __TEXT.
-        var headerReserve: UInt64 = 0x4000
+        let headerReserve: UInt64 = 0x4000
         var placements: [String: [String: (address: UInt64, file: UInt64)]] = [:]
 
         for name in names where name != "__PRELINK_INFO" {
@@ -320,7 +320,6 @@ enum KernelCollectionLinker {
             }
             placed.append(Placed(image: image, slide: slide, segments: segments))
         }
-        _ = headerReserve
         return placed
     }
 
@@ -706,7 +705,6 @@ enum KernelCollectionLinker {
             let inSegment = sites.filter { $0.address >= segment.address && $0.address < segment.address + segment.memorySize }
             guard pages > 0, !inSegment.isEmpty else { continue }
             var pageStarts = [UInt16](repeating: 0xFFFF, count: pages)
-            var overflow: [UInt16] = []
             for page in 0 ..< pages {
                 let pageAddress = segment.address + UInt64(page) * 0x1000
                 let pageSites = inSegment.filter { $0.address >= pageAddress && $0.address < pageAddress + 0x1000 }
@@ -723,7 +721,6 @@ enum KernelCollectionLinker {
             starts.appendLE(UInt32(0))
             starts.appendLE(UInt16(pageStarts.count))
             for start in pageStarts { starts.appendLE(start) }
-            _ = overflow
             _ = record
         }
         var out: [UInt8] = []
