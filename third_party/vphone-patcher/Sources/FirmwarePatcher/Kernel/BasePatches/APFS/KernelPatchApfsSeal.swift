@@ -148,9 +148,9 @@ extension KernelPatcher {
 
     /// `authapfs_validate_node` and `authapfs_validate_node_hash` are the same
     /// function in this kernel. Replacing its prologue with `mov w0, #0; ret`
-    /// panics in `nx_mount` while the container cache is built. The failure
-    /// path stays in place; the branch into it is forced to the success path,
-    /// and a status of 80 next to the log becomes 0.
+    /// panics in `nx_mount` while the container cache is built. The hash
+    /// compare stays. The branch after it always takes the success return, so
+    /// a zeroed node hash comes back as 0.
     ///
     /// A previous boot wrote that prologue stub over
     /// `pacibsp; stp x28, x27, [sp, #-0x60]!`. This puts those two instructions
@@ -169,10 +169,93 @@ extension KernelPatcher {
         log(String(format: "  authapfs_validate_node at 0x%X", outer))
         var patched = false
         if stubSeparateHashFunction(excluding: outer) { patched = true }
-        for name in ["failed to validate node", "hash mismatch", "can't validate modified node"] {
-            if redirectFailureLogs(name, inFunctionStartingAt: outer) { patched = true }
-        }
+        if acceptHashMismatch(inFunctionStartingAt: outer) { patched = true }
         return patched
+    }
+
+    /// The boot log's `hash mismatch!` is the tail of one format string. An
+    /// earlier substring search landed on a different `hash mismatch` and never
+    /// saw this compare. After `bl` of the two hashes, `cbz w0` jumps to
+    /// `mov w20, #0` and the normal return. A mismatch falls through, sets
+    /// status 80, and the caller panics. The compare still runs; the branch
+    /// always takes the success return.
+    private func acceptHashMismatch(inFunctionStartingAt funcStart: Int) -> Bool {
+        guard let strOff = buffer.findString("%s:%d: hash mismatch! expected:") else {
+            log("  [-] hash mismatch format string not found")
+            return false
+        }
+        let refs = findStringRefs(strOff)
+        if refs.isEmpty {
+            log("  [-] no code refs to the hash mismatch format string")
+            return false
+        }
+        var did = false
+        for (adrpOff, _) in refs {
+            guard adrpOff > funcStart, findFunctionStart(adrpOff, maxBack: 0x10000) == funcStart else { continue }
+            guard let site = hashCompareBranch(before: adrpOff, funcStart: funcStart) else { continue }
+            if site.alreadyTaken {
+                log(String(format: "  [=] hash mismatch already takes the success path at 0x%X", site.branch))
+                did = true
+                continue
+            }
+            guard let bytes = ARM64Encoder.encodeB(from: site.branch, to: site.target) else {
+                log("  [-] could not encode the hash success branch")
+                continue
+            }
+            emit(
+                site.branch,
+                bytes,
+                patchID: "kernel-boot-apfs_seal_broken.hash_accept",
+                virtualAddress: fileOffsetToVA(site.branch),
+                description: "b hash success [authapfs_validate_node]",
+            )
+            did = true
+        }
+        if !did { log("  [-] hash compare branch not found") }
+        return did
+    }
+
+    /// `cbz w0` immediately after the hash `bl`, targeting `mov wN, #0`.
+    /// A previous repair may already have replaced that `cbz` with `b`.
+    private func hashCompareBranch(before adrpOff: Int, funcStart: Int) -> (branch: Int, target: Int, alreadyTaken: Bool)? {
+        let window = max(funcStart, adrpOff - 0x100)
+        var scan = adrpOff - 4
+        while scan >= window, scan >= 4 {
+            let insn = buffer.readU32(at: scan)
+            let previous = buffer.readU32(at: scan - 4)
+            guard previous & 0xFC00_0000 == 0x9400_0000 else {
+                scan -= 4
+                continue
+            }
+            if let target = cbzW0Target(insn, at: scan), hashSuccessReturn(at: target) {
+                return (scan, target, false)
+            }
+            if let target = unconditionalBranchTarget(insn, at: scan), hashSuccessReturn(at: target) {
+                return (scan, target, true)
+            }
+            scan -= 4
+        }
+        return nil
+    }
+
+    private func hashSuccessReturn(at target: Int) -> Bool {
+        guard target >= 0, target + 4 <= buffer.data.count else { return false }
+        // movz Wn, #0 — the success path clears the status and returns it.
+        return buffer.readU32(at: target) & 0xFFFF_FFE0 == 0x5280_0000
+    }
+
+    private func cbzW0Target(_ insn: UInt32, at pc: Int) -> Int? {
+        guard insn & 0xFF00_001F == 0x3400_0000 else { return nil }
+        let imm19 = (insn >> 5) & 0x7F_FFFF
+        let delta = Int(Int32(bitPattern: imm19 << 13) >> 13) * 4
+        return pc + delta
+    }
+
+    private func unconditionalBranchTarget(_ insn: UInt32, at pc: Int) -> Int? {
+        guard insn & 0xFC00_0000 == 0x1400_0000 else { return nil }
+        let imm26 = insn & 0x03FF_FFFF
+        let delta = Int(Int32(bitPattern: imm26 << 6) >> 6) * 4
+        return pc + delta
     }
 
     /// Put back the prologue a whole-function stub overwrote.
@@ -231,108 +314,6 @@ extension KernelPatcher {
             return true
         }
         return false
-    }
-
-    /// The log string is inside the failure block. The conditional branch just
-    /// above it either jumps to that block or jumps over it.
-    private func redirectFailureLogs(_ name: String, inFunctionStartingAt funcStart: Int) -> Bool {
-        guard let strOff = buffer.findString(name) else { return false }
-        var did = false
-        for (adrpOff, _) in stringRefs(strOff, name: name) {
-            guard adrpOff > funcStart, adrpOff < funcStart + 0x4000 else { continue }
-            if redirectFailureBranch(before: adrpOff, funcStart: funcStart, name: name) { did = true }
-            if zeroFailureStatus(around: adrpOff, name: name) { did = true }
-        }
-        if !did { log("  [-] no failure branch near \(name)") }
-        return did
-    }
-
-    private func redirectFailureBranch(before adrpOff: Int, funcStart: Int, name: String) -> Bool {
-        let window = max(funcStart, adrpOff - 0x80)
-        var scan = adrpOff - 4
-        while scan >= window {
-            let insn = buffer.readU32(at: scan)
-            guard let target = forwardBranchTarget(insn, at: scan), target < funcStart + 0x4000 else {
-                scan -= 4
-                continue
-            }
-            if target > adrpOff {
-                // The branch jumps over the failure log. Always take it.
-                guard let bytes = ARM64Encoder.encodeB(from: scan, to: target) else { return false }
-                emit(
-                    scan,
-                    bytes,
-                    patchID: "kernel-boot-apfs_seal_broken.fail_skip",
-                    virtualAddress: fileOffsetToVA(scan),
-                    description: "b skip [\(name)]",
-                )
-                return true
-            }
-            if target > scan, target <= adrpOff, pathLeaves(from: scan + 4, before: target) {
-                // The branch enters the failure log. The other path leaves before it.
-                emit(
-                    scan,
-                    ARM64.nop,
-                    patchID: "kernel-boot-apfs_seal_broken.fail_nop",
-                    virtualAddress: fileOffsetToVA(scan),
-                    description: "nop branch into failure [\(name)]",
-                )
-                return true
-            }
-            scan -= 4
-        }
-        return false
-    }
-
-    /// `movz Wd, #80` beside the failure log is the EAUTH status the caller panics on.
-    private func zeroFailureStatus(around adrpOff: Int, name: String) -> Bool {
-        let end = min(buffer.data.count, adrpOff + 0x60)
-        var scan = max(0, adrpOff - 0x30)
-        var did = false
-        while scan + 4 <= end {
-            let insn = buffer.readU32(at: scan)
-            if insn & 0xFFFF_FFE0 == 0x5280_0A00 {
-                emit(
-                    scan,
-                    ARM64.encodeU32(0x5280_0000 | (insn & 0x1F)),
-                    patchID: "kernel-boot-apfs_seal_broken.fail_status",
-                    virtualAddress: fileOffsetToVA(scan),
-                    description: "mov w\(insn & 0x1F), #0 [\(name)]",
-                )
-                did = true
-            }
-            scan += 4
-        }
-        return did
-    }
-
-    /// The not-taken path branches or returns before `end`, so it does not fall into the failure block.
-    private func pathLeaves(from start: Int, before end: Int) -> Bool {
-        var pc = start
-        while pc + 4 <= end, pc + 4 <= buffer.data.count {
-            let insn = buffer.readU32(at: pc)
-            if insn == ARM64.retU32 || insn & 0xFC00_0000 == 0x1400_0000 { return true }
-            pc += 4
-        }
-        return false
-    }
-
-    /// File offset of a forward conditional branch target, or nil.
-    private func forwardBranchTarget(_ insn: UInt32, at pc: Int) -> Int? {
-        let target: Int
-        if insn & 0xFF00_0010 == 0x5400_0000 {
-            let imm19 = (insn >> 5) & 0x7F_FFFF
-            target = pc + Int(Int32(bitPattern: imm19 << 13) >> 13) * 4
-        } else if let op = UInt8(exactly: insn >> 24), op == 0x34 || op == 0x35 || op == 0xB4 || op == 0xB5 {
-            let imm19 = (insn >> 5) & 0x7F_FFFF
-            target = pc + Int(Int32(bitPattern: imm19 << 13) >> 13) * 4
-        } else if insn & 0x7F00_0000 == 0x3600_0000 || insn & 0x7F00_0000 == 0x3700_0000 {
-            let imm14 = (insn >> 5) & 0x3FFF
-            target = pc + Int(Int32(bitPattern: imm14 << 18) >> 18) * 4
-        } else {
-            return nil
-        }
-        return target > pc ? target : nil
     }
 
     private func functionStart(of name: String) -> Int? {
