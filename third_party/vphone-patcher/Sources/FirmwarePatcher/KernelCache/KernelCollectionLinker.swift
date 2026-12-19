@@ -36,13 +36,28 @@ enum KernelCollectionLinker {
         print("  [kc] resolving binds")
         try resolve(&images)
         print("  [kc] placing the collection")
-        let placed = try place(images, layout: layout, base: base, original: payload)
+        var placed = try place(images, layout: layout, base: base, original: payload)
         var prelink: [[String: Any]] = []
         for item in placed where item.image.identifier != "com.apple.kernel" {
             prelink.append(prelinkInfo(item))
         }
+        // The prelink blob names the tail addresses, and those addresses depend
+        // on the blob's size. Reserve a page past the first estimate.
+        let reserved = try prelinkBlob(prelink).count + Int(KDKMachO.pageSize)
+        let tail = try placeTail(placed, base: base, prelinkSize: reserved)
+        placed = tail.placed
+        prelink = []
+        for item in placed where item.image.identifier != "com.apple.kernel" {
+            prelink.append(prelinkInfo(item))
+        }
+        guard try prelinkBlob(prelink).count <= reserved else {
+            throw PatcherError.invalidFormat("the mixed kernelcache prelink info outgrew its reserved segment")
+        }
         print("  [kc] writing the collection")
-        let collection = try emitPlaced(placed, base: base, original: try? KDKKernelCollection(payload), prelink: prelink)
+        let collection = try emitPlaced(
+            placed, base: base, original: try? KDKKernelCollection(payload), prelink: prelink,
+            infoAddress: tail.infoAddress, infoReserve: reserved,
+        )
         print("  [kc] collection \(collection.count) bytes")
         return try wrap(collection, original: original)
     }
@@ -302,7 +317,10 @@ enum KernelCollectionLinker {
         let headerReserve: UInt64 = 0x4000
         var placements: [String: [String: (address: UInt64, file: UInt64)]] = [:]
 
-        for name in names where name != "__PRELINK_INFO" {
+        // __DATA, __LINKEDIT and the prelink info are placed after the
+        // executable segments, in the order a stock collection uses. iBoot's
+        // load properties describe that order.
+        for name in names where name != "__PRELINK_INFO" && name != "__DATA" && name != "__LINKEDIT" {
             cursor = align(cursor, KDKMachO.pageSize)
             if name == "__TEXT" {
                 cursor += headerReserve
@@ -322,22 +340,6 @@ enum KernelCollectionLinker {
                 placements[image.identifier, default: [:]][name] = (cursor, cursor - base)
                 cursor += size
             }
-        }
-
-        // Header and segments of an image that has no __TEXT, kept together so
-        // the fileset entry can point at the Mach-O header.
-        var headerBlobs: [String: UInt64] = [:]
-        for image in images where !image.codeless
-            && !image.commands.contains(where: { $0.segment?.name == "__TEXT" })
-        {
-            cursor = align(cursor, KDKMachO.pageSize)
-            headerBlobs[image.identifier] = cursor
-            let size = align(UInt64(image.bytes.count), KDKMachO.pageSize)
-            for segment in image.commands.compactMap(\.segment) {
-                let address = cursor + segment.fileOffset
-                placements[image.identifier, default: [:]][segment.name] = (address, address - base)
-            }
-            cursor += max(size, KDKMachO.pageSize)
         }
 
         var placed: [Placed] = []
@@ -367,18 +369,7 @@ enum KernelCollectionLinker {
                     }
                     segments.append(segment)
                 }
-                if let header = headerBlobs[image.identifier] {
-                    entry = header
-                    // The collection segment has to cover the header, which sits
-                    // in front of __LINKEDIT and is not inside that segment.
-                    if let index = segments.firstIndex(where: { $0.name == "__LINKEDIT" }) {
-                        let end = segments[index].address + segments[index].memorySize
-                        segments[index].address = header
-                        segments[index].fileOffset = header - base
-                        segments[index].memorySize = align(max(end - header, UInt64(image.bytes.count)), KDKMachO.pageSize)
-                        segments[index].fileSize = segments[index].memorySize
-                    }
-                } else if let text = placements[image.identifier]?["__TEXT"] {
+                if let text = placements[image.identifier]?["__TEXT"] {
                     entry = text.address
                 } else if let first = segments.first {
                     entry = first.address
@@ -387,6 +378,97 @@ enum KernelCollectionLinker {
             placed.append(Placed(image: image, slide: slide, segments: segments, entryAddress: entry))
         }
         return placed
+    }
+
+    /// Places the prelink info, `__DATA`, header-only kexts and `__LINKEDIT`
+    /// after the segments `place` already laid out.
+    static func placeTail(_ placed: [Placed], base: UInt64, prelinkSize: Int) throws -> (placed: [Placed], infoAddress: UInt64) {
+        var cursor = base
+        for item in placed {
+            for segment in item.segments {
+                cursor = max(cursor, segment.address + align(segment.memorySize, KDKMachO.pageSize))
+            }
+        }
+        cursor = align(cursor, KDKMachO.pageSize)
+        let infoAddress = cursor
+        cursor += align(UInt64(prelinkSize), KDKMachO.pageSize)
+
+        var finished: [Placed] = []
+        for item in placed where !item.image.codeless && item.image.commands.contains(where: { $0.segment?.name == "__TEXT" }) {
+            finished.append(try placeSegment("__DATA", of: item, at: &cursor, base: base))
+        }
+        // Header-only kexts sit at the start of __LINKEDIT, before the real
+        // linkedit bytes, so the collection segment can cover their headers.
+        var headers: [String: UInt64] = [:]
+        for item in placed where !item.image.codeless
+            && !item.image.commands.contains(where: { $0.segment?.name == "__TEXT" })
+        {
+            cursor = align(cursor, KDKMachO.pageSize)
+            headers[item.image.identifier] = cursor
+            cursor += max(align(UInt64(item.image.bytes.count), KDKMachO.pageSize), KDKMachO.pageSize)
+        }
+        let withData = Dictionary(uniqueKeysWithValues: finished.map { ($0.image.identifier, $0) })
+        finished = []
+        for item in placed {
+            var current = withData[item.image.identifier] ?? item
+            if let header = headers[item.image.identifier] {
+                current = try placeHeaderBlob(current, at: header, base: base)
+            } else if !item.image.codeless {
+                current = try placeSegment("__LINKEDIT", of: current, at: &cursor, base: base)
+            }
+            finished.append(current)
+        }
+        return (finished, infoAddress)
+    }
+
+    static func placeSegment(_ name: String, of item: Placed, at cursor: inout UInt64, base: UInt64) throws -> Placed {
+        guard let original = item.image.commands.compactMap(\.segment).first(where: { $0.name == name }) else {
+            return item
+        }
+        cursor = align(cursor, KDKMachO.pageSize)
+        var segment = original
+        let slide = cursor &- original.address
+        segment.address = cursor
+        segment.fileOffset = cursor - base
+        for i in segment.sections.indices {
+            segment.sections[i].address = segment.sections[i].address &+ slide
+            if segment.sections[i].offset != 0 {
+                guard UInt64(segment.sections[i].offset) >= original.fileOffset else {
+                    throw PatcherError.invalidFormat("\(item.image.identifier) section offset is before its segment")
+                }
+                let moved = segment.fileOffset + UInt64(segment.sections[i].offset) - original.fileOffset
+                guard let offset = UInt32(exactly: moved) else {
+                    throw PatcherError.invalidFormat("\(item.image.identifier) section offset does not fit")
+                }
+                segment.sections[i].offset = offset
+            }
+        }
+        var next = item
+        next.slide[name] = slide
+        next.segments.append(segment)
+        cursor += align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize)
+        return next
+    }
+
+    static func placeHeaderBlob(_ item: Placed, at header: UInt64, base: UInt64) throws -> Placed {
+        var next = item
+        next.entryAddress = header
+        for original in item.image.commands.compactMap(\.segment) {
+            var segment = original
+            let address = header + original.fileOffset
+            segment.address = address
+            segment.fileOffset = address - base
+            next.slide[original.name] = address &- original.address
+            next.segments.append(segment)
+        }
+        if let index = next.segments.firstIndex(where: { $0.name == "__LINKEDIT" }) {
+            let end = next.segments[index].address + next.segments[index].memorySize
+            next.segments[index].address = header
+            next.segments[index].fileOffset = header - base
+            next.segments[index].memorySize = align(max(end - header, UInt64(item.image.bytes.count)), KDKMachO.pageSize)
+            next.segments[index].fileSize = next.segments[index].memorySize
+        }
+        return next
     }
 
     static func remap(_ address: UInt64, in placed: Placed) -> UInt64? {
@@ -409,7 +491,10 @@ enum KernelCollectionLinker {
     // MARK: - Emit
 
     /// Every segment lands at `address - base`, the layout the collection fixup walk reads.
-    static func emitPlaced(_ placed: [Placed], base: UInt64, original: KDKKernelCollection?, prelink: [[String: Any]]) throws -> Data {
+    static func emitPlaced(
+        _ placed: [Placed], base: UInt64, original: KDKKernelCollection?, prelink: [[String: Any]],
+        infoAddress: UInt64, infoReserve: Int,
+    ) throws -> Data {
         var end: UInt64 = 0x4000
         for item in placed where !item.image.codeless {
             for segment in item.segments {
@@ -432,14 +517,16 @@ enum KernelCollectionLinker {
         }
 
         let info = try prelinkBlob(prelink)
-        let infoAddress = align(base + UInt64(file.count), KDKMachO.pageSize)
+        guard info.count <= infoReserve else {
+            throw PatcherError.invalidFormat("the mixed kernelcache prelink info outgrew its reserved segment")
+        }
         let infoOffset = infoAddress - base
-        if Int(infoOffset) + info.count > file.count {
-            file += [UInt8](repeating: 0, count: Int(infoOffset) + info.count - file.count)
+        if Int(infoOffset) + infoReserve > file.count {
+            file += [UInt8](repeating: 0, count: Int(infoOffset) + infoReserve - file.count)
         }
         file.replaceSubrange(Int(infoOffset) ..< Int(infoOffset) + info.count, with: info)
 
-        let fixupBlob = chainedFixups(fixups, base: base, segments: collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(info.count), original: original))
+        let fixupBlob = chainedFixups(fixups, base: base, segments: collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original))
         let fixupAddress = align(base + UInt64(file.count), 8)
         let fixupOffset = fixupAddress - base
         if Int(fixupOffset) + fixupBlob.count > file.count {
@@ -449,7 +536,7 @@ enum KernelCollectionLinker {
         // Pointer slots hold the chain encoding, which the collection fixup walk reads.
         encodeChains(&file, fixups: fixups, base: base)
 
-        let segments = collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(info.count), original: original, linkeditEnd: fixupOffset + UInt64(fixupBlob.count))
+        let segments = collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original, linkeditEnd: fixupOffset + UInt64(fixupBlob.count))
         let header = collectionHeader(
             placed: placed, base: base, segments: segments, original: original,
             fixupOffset: fixupOffset, fixupSize: UInt64(fixupBlob.count),
@@ -761,8 +848,10 @@ enum KernelCollectionLinker {
         }
         if let thread = original?.unixThread ?? placed.first?.image.commands.first(where: { $0.command == KDKMachO.lcUnixThread }) {
             var raw = thread.bytes
-            if let kernel = placed.first, raw.count >= 8 + 272 {
-                let pcAt = 8 + 256
+            if let kernel = placed.first, raw.count >= 280 {
+                // LC_UNIXTHREAD: cmd, cmdsize, flavor, count, then the
+                // arm_thread_state64. PC is the register after x0–x28, fp, lr and sp.
+                let pcAt = 272
                 let old = raw.le(UInt64.self, pcAt)
                 if let moved = remap(old, in: kernel) {
                     raw.setLE(moved, at: pcAt)
@@ -922,10 +1011,19 @@ enum KernelCollectionLinker {
     // MARK: - Wrap
 
     static func wrap(_ payload: Data, original: Data) throws -> Data {
+        let container: Data
         if let im4p = try? IM4P(original) {
-            return try IM4PHandler.repack(patchedPayload: payload, original: im4p, paypSource: original)
+            container = try IM4P(
+                fourcc: im4p.fourcc,
+                description: im4p.description,
+                payload: payload,
+                compression: nil,
+            ).data
+        } else {
+            container = try IM4P(fourcc: "krnl", description: "KernelCacheBuilder", payload: payload, compression: nil).data
         }
-        return try IM4P(fourcc: "krnl", description: "KernelCacheBuilder", payload: payload, compression: nil).data
+        // The stock PAYP describes the shipped kernel. The mix has its own layout.
+        return try KernelCachePAYP.replacing(in: container)
     }
 
     static func payload(of data: Data) throws -> Data {

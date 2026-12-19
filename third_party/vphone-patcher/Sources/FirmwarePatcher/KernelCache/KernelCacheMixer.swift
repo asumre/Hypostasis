@@ -50,7 +50,7 @@ public final class KernelCacheMixer {
     }
 
     /// Bump when the steps change, so cached mixes are rebuilt.
-    static let revision = 7
+    static let revision = 8
 
     /// Legacy source-compatibility constant. Native extraction does not read it.
     public static let ipswEnvironmentVariable = "VPHONE_IPSW"
@@ -155,7 +155,12 @@ public final class KernelCacheMixer {
         log("  [kc] base \(base.id) (\(base.productVersion)), donors \(base.donors.joined(separator: ", "))")
         if let data = try cachedMix(at: paths.mixed), !data.isEmpty {
             log("  [kc] using the cached mix \(paths.mixed.path)")
-            return data
+            let described = try KernelCachePAYP.replacing(in: data)
+            if described != data {
+                try storeMix(described, at: paths.mixed)
+                log("  [kc] rewrote the cached mix load properties")
+            }
+            return described
         }
         guard try KernelCollectionLinker.linksInProcess || geteuid() == 0 || linksRemotely(input) else {
             throw PatcherError.invalidFormat(Self.linkInstructions(staged: Self.isStaged(paths.staged)))

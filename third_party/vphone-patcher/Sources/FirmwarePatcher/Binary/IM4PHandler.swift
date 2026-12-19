@@ -101,6 +101,20 @@ public enum IM4PHandler {
         return output
     }
 
+    /// Where the payload-properties element starts, when the container has one.
+    static func payloadPropertiesStart(in data: Data) -> Int? {
+        paypStart(in: data)
+    }
+
+    /// `container` with `properties` as its PAYP tail. `container` must not
+    /// already carry payload properties.
+    static func appendingPayloadProperties(_ properties: Data, to container: Data) throws -> Data {
+        var output = container
+        try updateTopLevelDERLength(of: &output, adding: properties.count)
+        output.append(properties)
+        return output
+    }
+
     /// Where the `[0]` element carrying the `PAYP` properties starts: the one
     /// whose DER length runs exactly to the end of the container. Its headers
     /// (`A0 len`, `30 len`, `16 04`) take 10 bytes with two-byte lengths (TXM,
