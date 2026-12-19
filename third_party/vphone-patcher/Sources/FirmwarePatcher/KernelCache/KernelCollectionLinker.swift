@@ -6,6 +6,7 @@
 // against the kernel and each other, rewrites the PC-relative references that
 // moved with them, and writes the collection chained fixups iBoot applies.
 
+import CryptoKit
 import Foundation
 import Img4tool
 import VPhonePatchKit
@@ -457,6 +458,11 @@ enum KernelCollectionLinker {
             throw PatcherError.invalidFormat("kernel collection header is \(header.count) bytes")
         }
         file.replaceSubrange(0 ..< header.count, with: header)
+        // Export seals corecrypto before the link. Retargeting its branches
+        // changes __text, so the FIPS seal has to be computed again over the
+        // finished collection. Finalize refuses to rewrite stub calls when
+        // that seal is stale.
+        try resealFIPS(&file, placed: placed, base: base)
         return Data(file)
     }
 
@@ -535,6 +541,33 @@ enum KernelCollectionLinker {
             guard let placedAddress = remap(address, in: item) else { continue }
             // Targets stay at their standalone addresses until every image is placed.
             fixups.append((placedAddress, rebase.target, rebase.auth, rebase.owner))
+        }
+    }
+
+    /// HMAC-SHA256 of each sealed image's placed `__text`, keyed with one zero byte.
+    static func resealFIPS(_ file: inout [UInt8], placed: [Placed], base: UInt64) throws {
+        for item in placed where !item.image.codeless {
+            let sections = item.segments.flatMap(\.sections)
+            guard let hmacs = sections.first(where: { $0.segmentName == "__TEXT" && $0.name == "__fips_hmacs" }) else { continue }
+            guard let text = sections.first(where: { $0.segmentName == "__TEXT" && $0.name == "__text" })
+                ?? sections.first(where: { $0.segmentName == "__TEXT_EXEC" && $0.name == "__text" }),
+                hmacs.size >= 32
+            else {
+                throw PatcherError.invalidFormat("\(item.image.identifier) has __fips_hmacs but no __text to seal")
+            }
+            guard hmacs.address >= base, text.address >= base,
+                  let seal = Int(exactly: hmacs.address - base),
+                  let start = Int(exactly: text.address - base),
+                  seal + 32 <= file.count, start >= 0, Int(text.size) <= file.count - start
+            else {
+                throw PatcherError.invalidFormat("\(item.image.identifier) FIPS seal is outside the collection")
+            }
+            let mac = HMAC<SHA256>.authenticationCode(
+                for: file[start ..< start + Int(text.size)],
+                using: SymmetricKey(data: [UInt8(0)]),
+            )
+            file.replaceSubrange(seal ..< seal + 32, with: Array(mac))
+            print("  [kc] resealed \(item.image.identifier)")
         }
     }
 
