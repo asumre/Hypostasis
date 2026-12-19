@@ -50,7 +50,7 @@ public final class KernelCacheMixer {
     }
 
     /// Bump when the steps change, so cached mixes are rebuilt.
-    static let revision = 12
+    static let revision = 13
 
     /// Legacy source-compatibility constant. Native extraction does not read it.
     public static let ipswEnvironmentVariable = "VPHONE_IPSW"

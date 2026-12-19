@@ -611,10 +611,13 @@ enum KernelCollectionLinker {
             file.replaceSubrange(dest ..< dest + count, with: kernel.image.bytes[from ..< from + count])
         }
         let byID = Dictionary(uniqueKeysWithValues: placed.map { ($0.image.identifier, $0) })
-        // A format-8 target of 0 is the collection header, not NULL. An unbound
-        // weak pointer stays a raw zero and is left out of the fixup chain.
+        // Resolve records an unbound weak bind as target 0 with no owner. Kexts
+        // are packed from address 0, so a real rebase can also target 0. Only the
+        // unbound slot stays a raw zero and stays out of the fixup chain: a
+        // format-8 target of 0 is the collection header, and slide would turn a
+        // chained zero into a pointer to that header.
         var nulls = 0
-        for site in fixups where site.target == 0 {
+        for site in fixups where site.target == 0 && site.owner.isEmpty {
             guard site.address >= base, let offset = Int(exactly: site.address - base), offset + 8 <= file.count else {
                 throw PatcherError.invalidFormat("kernelcache null fixup is outside the collection")
             }
@@ -624,13 +627,15 @@ enum KernelCollectionLinker {
         if nulls > 0 {
             print("  [kc] left \(nulls) unbound weak pointers as null")
         }
-        fixups.removeAll { $0.target == 0 }
+        fixups.removeAll { $0.target == 0 && $0.owner.isEmpty }
         for index in fixups.indices {
-            guard fixups[index].target >= base else {
-                throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(fixups[index].target, radix: 16)) is below the collection")
-            }
+            // Targets are still standalone addresses here. Kext addresses start
+            // at 0, below the collection base, and remap moves them into place.
             guard let owner = byID[fixups[index].owner], let moved = remap(fixups[index].target, in: owner) else {
                 throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(fixups[index].target, radix: 16)) is outside \(fixups[index].owner)")
+            }
+            guard moved >= base else {
+                throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(moved, radix: 16)) landed below the collection")
             }
             fixups[index].target = moved
         }
