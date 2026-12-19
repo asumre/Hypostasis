@@ -611,7 +611,24 @@ enum KernelCollectionLinker {
             file.replaceSubrange(dest ..< dest + count, with: kernel.image.bytes[from ..< from + count])
         }
         let byID = Dictionary(uniqueKeysWithValues: placed.map { ($0.image.identifier, $0) })
-        for index in fixups.indices where fixups[index].target != 0 {
+        // A format-8 target of 0 is the collection header, not NULL. An unbound
+        // weak pointer stays a raw zero and is left out of the fixup chain.
+        var nulls = 0
+        for site in fixups where site.target == 0 {
+            guard site.address >= base, let offset = Int(exactly: site.address - base), offset + 8 <= file.count else {
+                throw PatcherError.invalidFormat("kernelcache null fixup is outside the collection")
+            }
+            file.replaceSubrange(offset ..< offset + 8, with: [UInt8](repeating: 0, count: 8))
+            nulls += 1
+        }
+        if nulls > 0 {
+            print("  [kc] left \(nulls) unbound weak pointers as null")
+        }
+        fixups.removeAll { $0.target == 0 }
+        for index in fixups.indices {
+            guard fixups[index].target >= base else {
+                throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(fixups[index].target, radix: 16)) is below the collection")
+            }
             guard let owner = byID[fixups[index].owner], let moved = remap(fixups[index].target, in: owner) else {
                 throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(fixups[index].target, radix: 16)) is outside \(fixups[index].owner)")
             }
@@ -709,7 +726,11 @@ enum KernelCollectionLinker {
             }
         }
         var header = image.header
-        header.flags &= ~KDKMachO.mhDylibInCache
+        // The kernel tests MH_DYLIB_IN_CACHE to see that it is inside a fileset.
+        // Export clears that bit for the standalone image. Leaving it clear makes
+        // boot take the static-cache slide path, skip the collection fixups, and
+        // panic in early VM bootstrap.
+        header.flags |= KDKMachO.mhDylibInCache
         var encoded = header.bytes
         for command in commands {
             if let segment = command.segment {
@@ -1119,7 +1140,9 @@ enum KernelCollectionLinker {
                 }
             }
             // target:30, cache level 0, PAC bits 32...50, next:12, auth:1.
-            let field = site.target == 0 || site.target < base ? 0 : site.target - base
+            // Target 0 means the collection header. Callers leave NULL slots out
+            // of this list, so every site here names a real address.
+            let field = site.target < base ? 0 : site.target - base
             var word = (next & 0xFFF) << 51
             word |= field & 0x3FFF_FFFF
             if let auth = site.auth {
