@@ -30,14 +30,19 @@ enum KernelCollectionLinker {
     ) throws -> Data {
         let payload = try Self.payload(of: original)
         let base = try collectionBase(payload)
+        print("  [kc] loading \(identifiers.count) kexts")
         var images = try loadImages(volume: volume, kernel: kernel, identifiers: identifiers)
+        print("  [kc] resolving binds")
         try resolve(&images)
+        print("  [kc] placing the collection")
         let placed = try place(images, layout: layout, base: base, original: payload)
         var prelink: [[String: Any]] = []
         for item in placed where item.image.identifier != "com.apple.kernel" {
             prelink.append(prelinkInfo(item))
         }
+        print("  [kc] writing the collection")
         let collection = try emitPlaced(placed, base: base, original: try? KDKKernelCollection(payload), prelink: prelink)
+        print("  [kc] collection \(collection.count) bytes")
         return try wrap(collection, original: original)
     }
 
@@ -61,6 +66,9 @@ enum KernelCollectionLinker {
         var image: Image
         var slide: [String: UInt64]
         var segments: [KDKMachO.Segment]
+        /// Fileset entry address. Images with no `__TEXT` keep their header in
+        /// front of the first segment, because that header is not inside one.
+        var entryAddress: UInt64
     }
 
     static func loadImages(volume: URL, kernel: URL, identifiers: [String]) throws -> [Image] {
@@ -113,43 +121,46 @@ enum KernelCollectionLinker {
 
     static func decodeFixups(_ image: inout Image) throws {
         guard let load = image.commands.first(where: { $0.command == KDKMachO.lcDyldChainedFixups }) else { return }
+        guard load.bytes.count >= 16 else {
+            throw PatcherError.invalidFormat("\(image.identifier) has a short chained-fixup command")
+        }
         let dataOff = Int(load.bytes.le(UInt32.self, 8))
         let dataSize = Int(load.bytes.le(UInt32.self, 12))
         guard dataOff > 0, dataSize > 32, dataOff + dataSize <= image.bytes.count else {
             throw PatcherError.invalidFormat("\(image.identifier) has a truncated chained-fixup blob")
         }
         let blob = Array(image.bytes[dataOff ..< dataOff + dataSize])
-        let starts = Int(blob.le(UInt32.self, 4))
-        let importsOff = Int(blob.le(UInt32.self, 8))
-        let symbolsOff = Int(blob.le(UInt32.self, 12))
-        let importCount = Int(blob.le(UInt32.self, 16))
-        let format = blob.le(UInt32.self, 20)
+        let starts = Int(try blob.u32(4, image.identifier))
+        let importsOff = Int(try blob.u32(8, image.identifier))
+        let symbolsOff = Int(try blob.u32(12, image.identifier))
+        let importCount = Int(try blob.u32(16, image.identifier))
+        let format = try blob.u32(20, image.identifier)
         guard format == 1 else {
             throw PatcherError.invalidFormat("\(image.identifier) uses chained import format \(format)")
         }
         var imports: [String] = []
         for index in 0 ..< importCount {
-            let word = blob.le(UInt32.self, importsOff + index * 4)
+            let word = try blob.u32(importsOff + index * 4, image.identifier)
             let nameOff = Int(word >> 9)
             imports.append(cstring(blob, symbolsOff + nameOff))
         }
         let base = imageBase(image)
-        let segCount = Int(blob.le(UInt32.self, starts))
+        let segCount = Int(try blob.u32(starts, image.identifier))
         let segments = image.commands.compactMap(\.segment)
         for index in 0 ..< segCount {
-            let relative = Int(blob.le(UInt32.self, starts + 4 + index * 4))
+            let relative = Int(try blob.u32(starts + 4 + index * 4, image.identifier))
             if relative == 0 { continue }
             let record = starts + relative
-            let pageSize = UInt64(blob.le(UInt16.self, record + 4))
-            let pointerFormat = blob.le(UInt16.self, record + 6)
-            let segmentOffset = blob.le(UInt64.self, record + 8)
-            let pages = Int(blob.le(UInt16.self, record + 20))
+            let pageSize = UInt64(try blob.u16(record + 4, image.identifier))
+            let pointerFormat = try blob.u16(record + 6, image.identifier)
+            let segmentOffset = try blob.u64(record + 8, image.identifier)
+            let pages = Int(try blob.u16(record + 20, image.identifier))
             guard pointerFormat == 7, pageSize > 0 else {
                 throw PatcherError.invalidFormat("\(image.identifier) uses chained pointer format \(pointerFormat)")
             }
-            let recordSize = Int(blob.le(UInt32.self, record))
+            let recordSize = Int(try blob.u32(record, image.identifier))
             for page in 0 ..< pages {
-                let first = blob.le(UInt16.self, record + 22 + page * 2)
+                let first = try blob.u16(record + 22 + page * 2, image.identifier)
                 if first == 0xFFFF { continue }
                 var chains = [first]
                 if first & 0x8000 != 0 {
@@ -159,7 +170,7 @@ enum KernelCollectionLinker {
                         guard 22 + cursor * 2 + 2 <= recordSize else {
                             throw PatcherError.invalidFormat("\(image.identifier) has a bad fixup chain")
                         }
-                        let value = blob.le(UInt16.self, record + 22 + cursor * 2)
+                        let value = try blob.u16(record + 22 + cursor * 2, image.identifier)
                         chains.append(value & 0x7FFF)
                         cursor += 1
                         if value & 0x8000 != 0 { break }
@@ -168,12 +179,17 @@ enum KernelCollectionLinker {
                 for chain in chains {
                     var offset = segmentOffset + UInt64(page) * pageSize + UInt64(chain)
                     let pageStart = segmentOffset + UInt64(page) * pageSize
+                    var steps = 0
                     while true {
+                        steps += 1
+                        guard steps <= Int(pageSize / 4) + 1 else {
+                            throw PatcherError.invalidFormat("\(image.identifier) fixup chain does not end")
+                        }
                         guard offset >= pageStart, offset - pageStart < pageSize else {
                             throw PatcherError.invalidFormat("\(image.identifier) fixup leaves its page")
                         }
                         let fileOffset = try fileOffset(ofVMOffset: offset, segments: segments, base: base)
-                        let raw = image.bytes.le(UInt64.self, fileOffset)
+                        let raw = try image.bytes.u64(fileOffset, image.identifier)
                         let address = base + offset
                         let auth: UInt64? = raw >> 63 == 1 ? raw & 0x0007_FFFF_0000_0000 : nil
                         if raw & (1 << 62) != 0 {
@@ -251,7 +267,7 @@ enum KernelCollectionLinker {
             for (address, bind) in images[index].binds {
                 var seen = Set<String>()
                 if let target = lookup(bind.name, seen: &seen) {
-                    let resolved = UInt64(bitPattern: Int64(bitPattern: target.address) + bind.addend)
+                    let resolved = UInt64(bitPattern: Int64(bitPattern: target.address) &+ bind.addend)
                     images[index].rebases[address] = (resolved, bind.auth, target.owner)
                 } else if images[index].symbols.contains(where: { $0.name == bind.name && $0.isWeakReference }) {
                     images[index].rebases[address] = (0, bind.auth, "")
@@ -297,6 +313,9 @@ enum KernelCollectionLinker {
                 order = [kernel] + kexts
             }
             for image in order where !image.codeless {
+                // A KPI pseudo-kext has no __TEXT. Its header sits in front of
+                // __LINKEDIT, so the whole file is placed as one blob below.
+                guard image.commands.contains(where: { $0.segment?.name == "__TEXT" }) else { continue }
                 guard let segment = image.commands.compactMap(\.segment).first(where: { $0.name == name }) else { continue }
                 let size = align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize)
                 placements[image.identifier, default: [:]][name] = (cursor, cursor - base)
@@ -304,10 +323,27 @@ enum KernelCollectionLinker {
             }
         }
 
+        // Header and segments of an image that has no __TEXT, kept together so
+        // the fileset entry can point at the Mach-O header.
+        var headerBlobs: [String: UInt64] = [:]
+        for image in images where !image.codeless
+            && !image.commands.contains(where: { $0.segment?.name == "__TEXT" })
+        {
+            cursor = align(cursor, KDKMachO.pageSize)
+            headerBlobs[image.identifier] = cursor
+            let size = align(UInt64(image.bytes.count), KDKMachO.pageSize)
+            for segment in image.commands.compactMap(\.segment) {
+                let address = cursor + segment.fileOffset
+                placements[image.identifier, default: [:]][segment.name] = (address, address - base)
+            }
+            cursor += max(size, KDKMachO.pageSize)
+        }
+
         var placed: [Placed] = []
         for image in images {
             var slide: [String: UInt64] = [:]
             var segments: [KDKMachO.Segment] = []
+            var entry = base
             if !image.codeless {
                 for var segment in image.commands.compactMap(\.segment) {
                     guard let spot = placements[image.identifier]?[segment.name] else { continue }
@@ -317,20 +353,52 @@ enum KernelCollectionLinker {
                     for i in segment.sections.indices {
                         segment.sections[i].address = segment.sections[i].address &+ slide[segment.name]!
                         if segment.sections[i].offset != 0 {
-                            segment.sections[i].offset = UInt32(spot.file + UInt64(segment.sections[i].offset) - (image.commands.compactMap(\.segment).first { $0.name == segment.name }!.fileOffset))
+                            let old = image.commands.compactMap(\.segment).first { $0.name == segment.name }!.fileOffset
+                            guard UInt64(segment.sections[i].offset) >= old else {
+                                throw PatcherError.invalidFormat("\(image.identifier) section offset is before its segment")
+                            }
+                            let moved = spot.file + UInt64(segment.sections[i].offset) - old
+                            guard let offset = UInt32(exactly: moved) else {
+                                throw PatcherError.invalidFormat("\(image.identifier) section offset does not fit")
+                            }
+                            segment.sections[i].offset = offset
                         }
                     }
                     segments.append(segment)
                 }
+                if let header = headerBlobs[image.identifier] {
+                    entry = header
+                    // The collection segment has to cover the header, which sits
+                    // in front of __LINKEDIT and is not inside that segment.
+                    if let index = segments.firstIndex(where: { $0.name == "__LINKEDIT" }) {
+                        let end = segments[index].address + segments[index].memorySize
+                        segments[index].address = header
+                        segments[index].fileOffset = header - base
+                        segments[index].memorySize = align(max(end - header, UInt64(image.bytes.count)), KDKMachO.pageSize)
+                        segments[index].fileSize = segments[index].memorySize
+                    }
+                } else if let text = placements[image.identifier]?["__TEXT"] {
+                    entry = text.address
+                } else if let first = segments.first {
+                    entry = first.address
+                }
             }
-            placed.append(Placed(image: image, slide: slide, segments: segments))
+            placed.append(Placed(image: image, slide: slide, segments: segments, entryAddress: entry))
         }
         return placed
     }
 
     static func remap(_ address: UInt64, in placed: Placed) -> UInt64? {
-        for segment in placed.image.commands.compactMap(\.segment) {
-            if address >= segment.address, address - segment.address <= segment.memorySize, let slide = placed.slide[segment.name] {
+        let segments = placed.image.commands.compactMap(\.segment)
+        // Packed segments are contiguous, so one segment's end is the next
+        // segment's start. The segment that contains the address owns it.
+        for segment in segments where segment.contains(address) {
+            if let slide = placed.slide[segment.name] {
+                return address &+ slide
+            }
+        }
+        for segment in segments where address == segment.address &+ segment.memorySize {
+            if let slide = placed.slide[segment.name] {
                 return address &+ slide
             }
         }
@@ -401,15 +469,26 @@ enum KernelCollectionLinker {
             guard source + count <= image.bytes.count else {
                 throw PatcherError.invalidFormat("\(image.identifier) segment \(segment.name) is truncated")
             }
-            let dest = Int((segment.address &+ slide) - base)
-            guard dest + count <= file.count else {
+            guard segment.address &+ slide >= base, let dest = Int(exactly: (segment.address &+ slide) - base),
+                  dest + count <= file.count
+            else {
                 throw PatcherError.invalidFormat("\(image.identifier) does not fit in the collection")
             }
             file.replaceSubrange(dest ..< dest + count, with: image.bytes[source ..< source + count])
         }
         // Entry header and load commands, rewritten for the collection.
-        let entryAddress = (imageBase(image) &+ (item.slide["__TEXT"] ?? 0))
-        let entryOffset = Int(entryAddress - base)
+        let entryAddress = item.entryAddress
+        guard entryAddress >= base, let entryOffset = Int(exactly: entryAddress - base) else {
+            throw PatcherError.invalidFormat("\(image.identifier) header is outside the collection")
+        }
+        // A pseudo-kext's header is not inside a segment. Copy the file as one
+        // piece so the header and __LINKEDIT keep the layout extraction wrote.
+        if item.slide["__TEXT"] == nil, !image.commands.contains(where: { $0.segment?.name == "__TEXT" }) {
+            guard entryOffset + image.bytes.count <= file.count else {
+                throw PatcherError.invalidFormat("\(image.identifier) does not fit in the collection")
+            }
+            file.replaceSubrange(entryOffset ..< entryOffset + image.bytes.count, with: image.bytes)
+        }
         var commands = image.commands
         for i in commands.indices {
             if var segment = commands[i].segment, let slide = item.slide[segment.name] {
@@ -419,7 +498,14 @@ enum KernelCollectionLinker {
                 for s in segment.sections.indices {
                     segment.sections[s].address &+= slide
                     if segment.sections[s].offset != 0 {
-                        segment.sections[s].offset = UInt32(segment.fileOffset + UInt64(segment.sections[s].offset) - oldFile)
+                        guard UInt64(segment.sections[s].offset) >= oldFile else {
+                            throw PatcherError.invalidFormat("\(image.identifier) section offset is before its segment")
+                        }
+                        let moved = segment.fileOffset + UInt64(segment.sections[s].offset) - oldFile
+                        guard let offset = UInt32(exactly: moved) else {
+                            throw PatcherError.invalidFormat("\(image.identifier) section offset does not fit")
+                        }
+                        segment.sections[s].offset = offset
                     }
                 }
                 commands[i].segment = segment
@@ -468,9 +554,10 @@ enum KernelCollectionLinker {
         let placedLinkFile = (link.address &+ slide) - base
         let delta = Int64(placedLinkFile) - Int64(link.fileOffset)
         func bump(_ field: Int) {
+            guard field + 4 <= command.bytes.count else { return }
             let old = command.bytes.le(UInt32.self, field)
-            if old != 0 {
-                command.bytes.setLE(UInt32(Int64(old) + delta), at: field)
+            if old != 0, let moved = UInt32(exactly: Int64(old) + delta) {
+                command.bytes.setLE(moved, at: field)
             }
         }
         switch command.command {
@@ -492,27 +579,31 @@ enum KernelCollectionLinker {
             let end = section.address + section.size
             while address + 4 <= end {
                 guard let oldOff = fileOffsetInImage(image, address: address) else { break }
-                let word = image.bytes.le(UInt32.self, oldOff)
+                let word = try image.bytes.u32(oldOff, image.identifier)
                 guard let newPC = remap(address, in: item) else { address += 4; continue }
-                let newOff = Int(newPC - base)
+                guard newPC >= base, let newOff = Int(exactly: newPC - base), newOff + 4 <= file.count else {
+                    throw PatcherError.invalidFormat("\(image.identifier) code at 0x\(String(address, radix: 16)) landed outside the collection")
+                }
                 if word & 0x9F00_0000 == 0x9000_0000 {
                     let page = KDKInstruction.adrp(word, address)
-                    if let target = pageTarget(image, adrp: address, page: page), let moved = remap(target, in: item),
+                    if let target = try pageTarget(image, adrp: address, page: page), let moved = remap(target, in: item),
                        let encoded = ARM64Encoder.encodeADRP(rd: word & 31, pc: newPC, target: moved)
                     {
                         file.replaceSubrange(newOff ..< newOff + 4, with: [UInt8](encoded))
-                        if let pair = pageOffsetInstruction(image, after: address, register: word & 31),
+                        if let pair = try pageOffsetInstruction(image, after: address, register: word & 31),
                            let movedPair = remap(pair.address, in: item),
                            let rewritten = ARM64Encoder.retargetPageOffset(pair.word, offset: UInt32(moved & 0xFFF))
                         {
-                            let pairOff = Int(movedPair - base)
+                            guard movedPair >= base, let pairOff = Int(exactly: movedPair - base), pairOff + 4 <= file.count else {
+                                throw PatcherError.invalidFormat("\(image.identifier) page offset landed outside the collection")
+                            }
                             file.replaceSubrange(pairOff ..< pairOff + 4, with: [UInt8](rewritten))
                         }
                     }
                 } else if let target = KDKInstruction.branch(word, address), remap(target, in: item) != nil,
                           ARM64Inst.isBorBL(word), let moved = remap(target, in: item)
                 {
-                    let delta = Int(Int64(bitPattern: moved) - Int64(bitPattern: newPC))
+                    let delta = Int(Int64(bitPattern: moved) &- Int64(bitPattern: newPC))
                     let encoded = word & 0x8000_0000 == 0
                         ? ARM64Encoder.encodeB(from: 0, to: delta)
                         : ARM64Encoder.encodeBL(from: 0, to: delta)
@@ -525,8 +616,10 @@ enum KernelCollectionLinker {
         }
     }
 
-    static func pageTarget(_ image: Image, adrp: UInt64, page: UInt64) -> UInt64? {
-        guard let pair = pageOffsetInstruction(image, after: adrp, register: image.bytes.le(UInt32.self, fileOffsetInImage(image, address: adrp) ?? 0) & 31) else {
+    static func pageTarget(_ image: Image, adrp: UInt64, page: UInt64) throws -> UInt64? {
+        let adrpOff = fileOffsetInImage(image, address: adrp) ?? 0
+        let register = try image.bytes.u32(adrpOff, image.identifier) & 31
+        guard let pair = try pageOffsetInstruction(image, after: adrp, register: register) else {
             return contains(image, page) ? page : nil
         }
         guard let scale = pageOffsetScale(pair.word) else { return nil }
@@ -534,11 +627,11 @@ enum KernelCollectionLinker {
         return contains(image, target) ? target : nil
     }
 
-    static func pageOffsetInstruction(_ image: Image, after adrp: UInt64, register: UInt32) -> (address: UInt64, word: UInt32)? {
+    static func pageOffsetInstruction(_ image: Image, after adrp: UInt64, register: UInt32) throws -> (address: UInt64, word: UInt32)? {
         var address = adrp + 4
         for _ in 0 ..< 8 {
             guard let off = fileOffsetInImage(image, address: address) else { return nil }
-            let word = image.bytes.le(UInt32.self, off)
+            let word = try image.bytes.u32(off, image.identifier)
             if pageOffsetScale(word) != nil, (word >> 5) & 31 == register {
                 return (address, word)
             }
@@ -558,12 +651,13 @@ enum KernelCollectionLinker {
         guard let symtab = item.image.commands.first(where: { $0.command == KDKMachO.lcSymtab }),
               let link = item.image.commands.compactMap(\.segment).first(where: { $0.name == "__LINKEDIT" }),
               let slide = item.slide["__LINKEDIT"] else { return }
+        guard symtab.bytes.count >= 24 else { return }
         let oldSym = Int(symtab.bytes.le(UInt32.self, 8))
         let count = Int(symtab.bytes.le(UInt32.self, 12))
         let placedSym = Int(Int64(oldSym) + Int64((link.address &+ slide) - base) - Int64(link.fileOffset))
         for index in 0 ..< count {
             let at = placedSym + index * KDKMachO.nlistSize
-            guard at + 16 <= file.count else { break }
+            guard at >= 0, at + 16 <= file.count else { break }
             let type = file[at + 4]
             let value = file.le(UInt64.self, at + 8)
             if type & 0x0E == 0x0E, value != 0, let moved = remap(value, in: item) {
@@ -644,7 +738,7 @@ enum KernelCollectionLinker {
             commands += raw
         }
         for item in placed where !item.image.codeless {
-            let address = remap(imageBase(item.image), in: item) ?? base
+            let address = item.entryAddress
             commands += filesetEntry(identifier: item.image.identifier, address: address, fileOffset: address - base)
         }
         var fixup: [UInt8] = []
@@ -693,12 +787,31 @@ enum KernelCollectionLinker {
     }
 
     static func prelinkBlob(_ infos: [[String: Any]]) throws -> [UInt8] {
-        let plist = ["_PrelinkInfoDictionary": infos]
+        // Kernel addresses do not fit in a signed 64-bit integer. Apple's own
+        // prelink XML stores them as the same bits written negative.
+        let plist = ["_PrelinkInfoDictionary": infos.map { plistSafe($0) }]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         return [UInt8](data)
     }
 
+    static func plistSafe(_ value: Any) -> Any {
+        if let number = value as? UInt64 {
+            return NSNumber(value: Int64(bitPattern: number))
+        }
+        if let dict = value as? [String: Any] {
+            return dict.mapValues { plistSafe($0) }
+        }
+        if let array = value as? [Any] {
+            return array.map { plistSafe($0) }
+        }
+        return value
+    }
+
     // MARK: - Collection fixups
+
+    /// DYLD_CHAINED_PTR_64_KERNEL_CACHE: 16 KiB pages, 4-byte stride, 12-bit next.
+    static let collectionPageSize: UInt64 = 0x4000
+    static let collectionPointerFormat: UInt16 = 8
 
     static func chainedFixups(_ fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64, segments: [KDKMachO.Segment]) -> [UInt8] {
         let sites = fixups.sorted { $0.address < $1.address }
@@ -706,27 +819,39 @@ enum KernelCollectionLinker {
         starts.appendLE(UInt32(segments.count))
         starts += [UInt8](repeating: 0, count: segments.count * 4)
         for (index, segment) in segments.enumerated() {
-            let pages = Int(align(segment.memorySize, 0x1000) / 0x1000)
+            let pages = Int(align(segment.memorySize, collectionPageSize) / collectionPageSize)
             let inSegment = sites.filter { $0.address >= segment.address && $0.address < segment.address + segment.memorySize }
-            guard pages > 0, !inSegment.isEmpty else { continue }
+            guard pages > 0, pages <= Int(UInt16.max), !inSegment.isEmpty else { continue }
             var pageStarts = [UInt16](repeating: 0xFFFF, count: pages)
+            var overflow: [UInt16] = []
             for page in 0 ..< pages {
-                let pageAddress = segment.address + UInt64(page) * 0x1000
-                let pageSites = inSegment.filter { $0.address >= pageAddress && $0.address < pageAddress + 0x1000 }
-                guard let first = pageSites.first else { continue }
-                pageStarts[page] = UInt16(first.address - pageAddress)
+                let pageAddress = segment.address + UInt64(page) * collectionPageSize
+                let pageSites = inSegment.filter { $0.address >= pageAddress && $0.address < pageAddress + collectionPageSize }
+                guard !pageSites.isEmpty else { continue }
+                var chains: [UInt16] = []
+                for i in pageSites.indices {
+                    let gap = i == 0 ? 0 : pageSites[i].address - pageSites[i - 1].address
+                    if i == 0 || gap % 4 != 0 || gap / 4 > 0xFFF {
+                        chains.append(UInt16(pageSites[i].address - pageAddress))
+                    }
+                }
+                if chains.count == 1 {
+                    pageStarts[page] = chains[0]
+                } else if overflow.count < 0x8000 {
+                    pageStarts[page] = 0x8000 | UInt16(overflow.count)
+                    chains[chains.count - 1] |= 0x8000
+                    overflow += chains
+                }
             }
             starts.pad(to: 8)
-            let record = starts.count
             starts.setLE(UInt32(starts.count), at: 4 + index * 4)
-            starts.appendLE(UInt32(22 + 2 * pageStarts.count))
-            starts.appendLE(UInt16(0x1000))
-            starts.appendLE(UInt16(7))
+            starts.appendLE(UInt32(22 + 2 * (pageStarts.count + overflow.count)))
+            starts.appendLE(UInt16(collectionPageSize))
+            starts.appendLE(collectionPointerFormat)
             starts.appendLE(segment.address - base)
             starts.appendLE(UInt32(0))
             starts.appendLE(UInt16(pageStarts.count))
-            for start in pageStarts { starts.appendLE(start) }
-            _ = record
+            for start in pageStarts + overflow { starts.appendLE(start) }
         }
         var out: [UInt8] = []
         for word: UInt32 in [0, 32, 32 + UInt32(starts.count), 32 + UInt32(starts.count), 0, 1, 0] {
@@ -741,24 +866,21 @@ enum KernelCollectionLinker {
     static func encodeChains(_ file: inout [UInt8], fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64) {
         let sites = fixups.sorted { $0.address < $1.address }
         for (index, site) in sites.enumerated() {
-            let offset = Int(site.address - base)
-            guard offset >= 0, offset + 8 <= file.count else { continue }
+            guard site.address >= base, let offset = Int(exactly: site.address - base), offset + 8 <= file.count else { continue }
             var next: UInt64 = 0
             if index + 1 < sites.count {
                 let delta = sites[index + 1].address - site.address
-                let samePage = (site.address & ~0xFFF) == (sites[index + 1].address & ~0xFFF)
-                if samePage, delta % 4 == 0, delta / 4 <= 0x7FF {
+                let samePage = (site.address & ~(collectionPageSize - 1)) == (sites[index + 1].address & ~(collectionPageSize - 1))
+                if samePage, delta % 4 == 0, delta / 4 <= 0xFFF {
                     next = delta / 4
                 }
             }
-            let field = site.target == 0 ? 0 : site.target - base
-            var word = next << 51
+            // target:30, cache level 0, PAC bits 32...50, next:12, auth:1.
+            let field = site.target == 0 || site.target < base ? 0 : site.target - base
+            var word = (next & 0xFFF) << 51
+            word |= field & 0x3FFF_FFFF
             if let auth = site.auth {
                 word |= 1 << 63 | (auth & 0x0007_FFFF_0000_0000)
-                word |= field & 0xFFFF_FFFF
-            } else {
-                word |= field & 0x7FF_FFFF_FFFF
-                word |= ((field >> 56) & 0xFF) << 43
             }
             file.setLE(word, at: offset)
         }
@@ -795,7 +917,7 @@ enum KernelCollectionLinker {
     }
 
     static func contains(_ image: Image, _ address: UInt64) -> Bool {
-        image.commands.compactMap(\.segment).contains { address >= $0.address && address - $0.address <= $0.memorySize }
+        image.commands.compactMap(\.segment).contains { $0.contains(address) }
     }
 
     static func align(_ value: UInt64, _ alignment: UInt64) -> UInt64 {
@@ -811,5 +933,28 @@ enum KernelCollectionLinker {
     static func signExtend(_ value: UInt64, bits: Int) -> Int64 {
         let shift = 64 - bits
         return Int64(bitPattern: value << shift) >> shift
+    }
+}
+
+private extension [UInt8] {
+    func u16(_ offset: Int, _ image: String) throws -> UInt16 {
+        guard offset >= 0, offset + 2 <= count else {
+            throw PatcherError.invalidFormat("\(image) chained fixups read past the end")
+        }
+        return le(UInt16.self, offset)
+    }
+
+    func u32(_ offset: Int, _ image: String) throws -> UInt32 {
+        guard offset >= 0, offset + 4 <= count else {
+            throw PatcherError.invalidFormat("\(image) read of 4 bytes at \(offset) is past the end")
+        }
+        return le(UInt32.self, offset)
+    }
+
+    func u64(_ offset: Int, _ image: String) throws -> UInt64 {
+        guard offset >= 0, offset + 8 <= count else {
+            throw PatcherError.invalidFormat("\(image) read of 8 bytes at \(offset) is past the end")
+        }
+        return le(UInt64.self, offset)
     }
 }
