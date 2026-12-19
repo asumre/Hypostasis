@@ -204,12 +204,17 @@ enum KernelCollectionLinker {
 
     static func fileOffset(ofVMOffset offset: UInt64, segments: [KDKMachO.Segment], base: UInt64) throws -> Int {
         let address = base + offset
-        for segment in segments where segment.contains(address) || address == segment.address + segment.memorySize {
-            let file = segment.fileOffset + (address - segment.address)
-            guard let value = Int(exactly: file) else {
-                throw PatcherError.invalidFormat("fixup file offset exceeds the host integer range")
+        // Packed segments are contiguous, so one segment's end address is the
+        // next segment's start. The segment that contains the fixup owns it.
+        // A one-past-the-end match is only for an address no segment contains.
+        for allowEnd in [false, true] {
+            for segment in segments where segment.contains(address) || (allowEnd && address == segment.address + segment.memorySize) {
+                let file = segment.fileOffset + (address - segment.address)
+                guard let value = Int(exactly: file) else {
+                    throw PatcherError.invalidFormat("fixup file offset exceeds the host integer range")
+                }
+                return value
             }
-            return value
         }
         // Standalone images store segment_offset as the vm offset from the image base,
         // and the file is packed from 0, so fall back to the segment that covers it.
