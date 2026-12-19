@@ -2,7 +2,7 @@ import Foundation
 
 /// SiliconShift is the app's registry of Apple guests that install on the phone
 /// through cloudOS and vphone. HomePod and HomeView are the pattern; iOS is the
-/// phone guest. Apple Watch, Apple TV and iPadOS stay out of the installable set.
+/// phone guest. Apple Watch and Apple TV install the same way. iPadOS stays out.
 enum SiliconPlatform: String, Codable, Equatable {
     case iOS
     case homePod
@@ -107,32 +107,37 @@ enum SiliconShift {
         storageGB: 20
     )
 
-    /// Still listed, still not offered. Installing these is a later phase.
+    /// Apple TV 4K (3rd generation). Apple ships it no IPSW: the restore is the
+    /// Apple TV HD's, and the tvOS userland comes from the 4K's OTA. `tvos-4k`
+    /// is the preset for that arm64e userland.
     static let appleTV = SiliconTarget(
         platform: .appleTV,
         productType: "AppleTV14,1",
         title: "Apple TV 4K",
         symbol: "appletv",
-        preset: "tvos",
+        preset: "tvos-4k",
         ramMB: 3072,
-        note: "Not yet: being tested.",
+        note: "Beta: swipe the remote to move, tap to select. The first start takes several minutes.",
         screen: SiliconScreen(width: 3840, height: 2160, pixelsPerInch: 144, scale: 2),
-        storageGB: 20
+        storageGB: 24
     )
 
+    /// Apple Watch Series 11. The kernel and TXM stay stock, so the restore is
+    /// sealed again after Monolith writes the watch additions. 4096 MB is the
+    /// size the patched LLB was checked at.
     static let watch = SiliconTarget(
         platform: .watch,
         productType: "Watch7,18",
         title: "Apple Watch",
         symbol: "applewatch",
-        preset: "watchos-siliconshift",
-        ramMB: 2048,
-        note: "Not yet: its system does not finish starting yet.",
+        preset: "watchos-monolith",
+        ramMB: 4096,
+        note: "Beta: touch the screen. The Digital Crown and the side button are under it. The first start takes several minutes.",
         screen: SiliconScreen(width: 416, height: 496, pixelsPerInch: 326, scale: 2),
         storageGB: 20
     )
 
-    /// Install-tab order. iOS is offered; Watch and Apple TV stay marked soon.
+    /// Install-tab order.
     static let installCatalog: [SiliconTarget] = [homePodMini, homeView, appleTV, iPhone, watch]
 
     static func target(productType: String?) -> SiliconTarget? {

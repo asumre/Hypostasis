@@ -2,9 +2,9 @@
 # Prints the vphone Contents/Resources directory the iOS app bundles.
 # A complete local tree wins (VPHONE_RESOURCES, else ~/Documents/Coding/vphone).
 # Otherwise this downloads the pinned VPhone.bundle release, which carries
-# OpenAVB, OpenSEP, vphoned (iPhone) and vphoned-tvos (HomePod), the patch
-# presets and the kernelcache recipes. Without those, device install fails
-# looking for OpenAVB.bin.
+# OpenAVB, OpenSEP, vphoned (iPhone), vphoned-tvos (Apple TV and HomePod) and
+# vphoned-watchos (Apple Watch), the patch presets and the kernelcache recipes.
+# Without those, device install fails looking for OpenAVB.bin.
 set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${VPHONE_VERSION:-2.19.0}"
@@ -14,13 +14,15 @@ complete() {
     local r="$1"
     [ -f "$r/OpenAVB/OpenAVB.bin" ] && [ -f "$r/OpenSEP/OpenSEP.bin" ] \
         && [ -f "$r/guest-resources/vphoned" ] && [ -f "$r/guest-resources/vphoned-tvos" ] \
+        && [ -f "$r/guest-resources/vphoned-watchos" ] \
         && [ -d "$r/kernelcache_recipes/bases" ] \
-        && [ -f "$r/patches_presets/homepod-mini.plist" ] && [ -f "$r/patches_presets/standard.plist" ]
+        && [ -f "$r/patches_presets/homepod-mini.plist" ] && [ -f "$r/patches_presets/standard.plist" ] \
+        && [ -f "$r/patches_presets/tvos-4k.plist" ] && [ -f "$r/patches_presets/watchos-monolith.plist" ]
 }
 
 if [ -n "${VPHONE_RESOURCES:-}" ]; then
     if complete "$VPHONE_RESOURCES"; then echo "$VPHONE_RESOURCES"; exit 0; fi
-    echo "VPHONE_RESOURCES=$VPHONE_RESOURCES is missing OpenAVB, OpenSEP, vphoned or the HomePod preset" >&2
+    echo "VPHONE_RESOURCES=$VPHONE_RESOURCES is missing OpenAVB, OpenSEP, vphoned, a guest agent, or a device preset" >&2
     exit 1
 fi
 

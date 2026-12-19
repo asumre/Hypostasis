@@ -700,9 +700,10 @@ struct SessionView: View {
         henge_vm_set_display(UInt32(mac.screen.width), UInt32(mac.screen.height))
         if mac.isRetina {
             henge_vm_set_display_mm(UInt32(Device.retinaMM.width), UInt32(Device.retinaMM.height))
-        } else if mac.isResearch && (mac.screen.width < 1280 || SiliconShift.platform(productType: mac.guestProductType, width: mac.screen.width, height: mac.screen.height, research: true) == .iOS) {
+        } else if mac.isResearch {
             // vphone's pixel densities. iOS stays at 460 even at half resolution. A square HomePod or
             // HomeView stays at 72: a density far off makes a HomePod's SoundBoard abort in query_displays().
+            // A 4K television is wider than 1280, and still needs its own density.
             let shown = SiliconShift.presentation(productType: mac.guestProductType, width: mac.screen.width, height: mac.screen.height, research: true)
             henge_vm_set_display_mm(
                 SiliconShift.displayMillimeters(pixels: mac.screen.width, pixelsPerInch: shown.pixelsPerInch),
@@ -715,7 +716,10 @@ struct SessionView: View {
         var rc: Int32 = -1
         // The installed Preboot kernelcache is what iBoot loads. A phone restored
         // before the root-hash stub existed still panics until that file is rewritten.
-        if mac.isResearch {
+        // A watch boots a stock kernel and TXM: rewriting that kernelcache would
+        // break the signature the seal depends on.
+        let watch = SiliconShift.platform(productType: mac.guestProductType, width: mac.screen.width, height: mac.screen.height, research: mac.isResearch) == .watch
+        if mac.isResearch && !watch {
             let disk = mac.disk
             HengeLog.log("session", "checking the guest kernel's root-hash check")
             let repair = await Task.detached { GuestKernelBootRepair.prepare(disk: disk) }.value

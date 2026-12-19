@@ -403,7 +403,8 @@ struct VPhoneFirmwarePatchCommand: ParsableCommand {
         }
         // A research board kernelcache is mixed beforehand (`fw kernelcache`),
         // since linking it needs root; root builds it here if need be.
-        if geteuid() != 0, !selection.blockedPatches.contains(FirmwareResearchBoardPatchSet.kernelMix),
+        if geteuid() != 0, !KernelCacheMixer.linksInProcess,
+           !selection.blockedPatches.contains(FirmwareResearchBoardPatchSet.kernelMix),
            let input = try FirmwarePipeline(vmDirectory: directory, variant: .jb).researchBoardKernelcache()
         {
             let state = try KernelCacheMixer(recipes: .locate()).state(for: input)

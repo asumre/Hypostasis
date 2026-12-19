@@ -19,7 +19,7 @@ struct GuestKind: Identifiable, Hashable {
     let storageGB: Int
     var available: Bool { note == nil || !note!.hasPrefix("Not yet") }
     /// A stock kernel checks the system's seal: customised after the restore and sealed again.
-    var sealsAfterRestore: Bool { preset == "watchos-siliconshift" }
+    var sealsAfterRestore: Bool { preset == "watchos-monolith" || preset == "watchos-siliconshift" }
 
     init(_ target: SiliconTarget) {
         id = target.productType
@@ -31,7 +31,7 @@ struct GuestKind: Identifiable, Hashable {
         storageGB = target.storageGB
     }
 
-    /// HomePod, HomeView and iOS install through cloudOS and vphone. Watch and Apple TV stay listed as soon.
+    /// HomePod, HomeView, iOS, Apple TV and Apple Watch install through cloudOS and vphone.
     static let all: [GuestKind] = SiliconShift.installCatalog.map(GuestKind.init)
 }
 

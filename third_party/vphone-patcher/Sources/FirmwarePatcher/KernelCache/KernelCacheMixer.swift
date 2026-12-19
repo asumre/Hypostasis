@@ -50,7 +50,7 @@ public final class KernelCacheMixer {
     }
 
     /// Bump when the steps change, so cached mixes are rebuilt.
-    static let revision = 6
+    static let revision = 7
 
     /// Legacy source-compatibility constant. Native extraction does not read it.
     public static let ipswEnvironmentVariable = "VPHONE_IPSW"
@@ -66,6 +66,9 @@ public final class KernelCacheMixer {
     }
 
     // MARK: - Identification
+
+    /// Whether this host links a research board mix itself, with no kmutil and no root.
+    public static var linksInProcess: Bool { KernelCollectionLinker.linksInProcess }
 
     /// A research board kernelcache to rebuild, and the guest it boots.
     public struct Input {
@@ -110,7 +113,7 @@ public final class KernelCacheMixer {
         let mixer = try KernelCacheMixer(recipes: .locate(), verbose: false)
         let state = try mixer.state(for: input)
         guard state != .mixed else { return }
-        guard try geteuid() == 0 || mixer.linksRemotely(input) else {
+        guard KernelCollectionLinker.linksInProcess || (try geteuid() == 0) || mixer.linksRemotely(input) else {
             throw PatcherError.invalidFormat(linkInstructions(staged: state == .staged))
         }
         if state == .missing, geteuid() == 0 {
@@ -154,7 +157,7 @@ public final class KernelCacheMixer {
             log("  [kc] using the cached mix \(paths.mixed.path)")
             return data
         }
-        guard try geteuid() == 0 || linksRemotely(input) else {
+        guard KernelCollectionLinker.linksInProcess || (try geteuid() == 0) || linksRemotely(input) else {
             throw PatcherError.invalidFormat(Self.linkInstructions(staged: Self.isStaged(paths.staged)))
         }
         if !Self.isStaged(paths.staged) {
@@ -173,7 +176,7 @@ public final class KernelCacheMixer {
         guard geteuid() != 0 else {
             throw PatcherError.invalidFormat("Stage the kernelcache as your user first with `vphone-cli fw kernelcache <vm>`, then run `sudo vphone-cli fw kernelcache <vm> --link-only`. Extraction writes to the invoking user's cache; root only links a staged volume.")
         }
-        let location = try KernelCollectionBuilder.location(for: base)
+        let location: KernelCollectionBuilder.Location? = KernelCollectionLinker.linksInProcess ? nil : try KernelCollectionBuilder.location(for: base)
         let donors = try base.donors.map { try recipes.donor(id: $0) }
 
         let fm = FileManager.default
@@ -212,7 +215,9 @@ public final class KernelCacheMixer {
         if geteuid() == 0 {
             try VPhoneHostFilePermissions.makeAccessible(at: cacheDirectory)
         }
-        if case .remote = location {
+        if KernelCollectionLinker.linksInProcess {
+            log("  [kc] staged; linking in process")
+        } else if case .remote = location {
             log("  [kc] staged")
         } else {
             log("  [kc] staged; linking needs root")
@@ -228,15 +233,29 @@ public final class KernelCacheMixer {
         if let data = try cachedMix(at: paths.mixed), !data.isEmpty {
             return data
         }
-        let location = try KernelCollectionBuilder.location(for: base)
-        if case .host = location, geteuid() != 0 {
-            throw PatcherError.invalidFormat(Self.linkInstructions(staged: Self.isStaged(paths.staged)))
-        }
         guard Self.isStaged(paths.staged) else {
             throw PatcherError.fileNotFound("the staged \(base.id) kernelcache volume in \(paths.staged.path); run `vphone-cli fw kernelcache` as your user first")
         }
 
         let payload = try Self.payload(of: input.kernelcache)
+        if KernelCollectionLinker.linksInProcess {
+            let volume = paths.staged.appending(path: "volume")
+            let kernel = volume.appending(path: "Library/Developer/KDKs/\(base.kernel.kdk)/System/Library/Kernels/kernel")
+            log("  [kc] linking in process")
+            let identifiers = try base.kextIdentifiers()
+            var output = try KernelCollectionLinker.link(
+                volume: volume, kernel: kernel, identifiers: identifiers,
+                layout: base.builderLayout, original: input.kernelcache,
+            )
+            output = try finalize(output, original: payload, identifiers: identifiers, work: paths.staged)
+            try storeMix(output, at: paths.mixed)
+            log("  [kc] mixed kernelcache: \(output.count) bytes, cached at \(paths.mixed.path)")
+            return output
+        }
+        let location = try KernelCollectionBuilder.location(for: base)
+        if case .host = location, geteuid() != 0 {
+            throw PatcherError.invalidFormat(Self.linkInstructions(staged: Self.isStaged(paths.staged)))
+        }
         if case let .remote(builder) = location {
             return try linkRemotely(base: base, paths: paths, payload: payload, builder: builder)
         }

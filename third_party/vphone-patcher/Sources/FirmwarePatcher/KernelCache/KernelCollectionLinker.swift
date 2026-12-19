@@ -1,0 +1,813 @@
+// KernelCollectionLinker.swift — Link a staged KDK volume without kmutil.
+//
+// iOS cannot run kmutil or become root. The mix still has to turn the extracted
+// kernel and kexts into the MH_FILESET the restore boots. This linker places
+// those images in the collection layout the recipe names, resolves their binds
+// against the kernel and each other, rewrites the PC-relative references that
+// moved with them, and writes the collection chained fixups iBoot applies.
+
+import Foundation
+import Img4tool
+import VPhonePatchKit
+
+enum KernelCollectionLinker {
+    /// Whether this host links a mix in process. iOS has neither kmutil nor root.
+    static var linksInProcess: Bool {
+        #if os(iOS)
+        true
+        #else
+        !FileManager.default.isExecutableFile(atPath: "/usr/bin/kmutil")
+        #endif
+    }
+
+    /// Link `volume` and return an IM4P `krnl` container shaped like `original`.
+    static func link(
+        volume: URL,
+        kernel: URL,
+        identifiers: [String],
+        layout: KernelCacheBase.BuilderLayout,
+        original: Data,
+    ) throws -> Data {
+        let payload = try Self.payload(of: original)
+        let base = try collectionBase(payload)
+        var images = try loadImages(volume: volume, kernel: kernel, identifiers: identifiers)
+        try resolve(&images)
+        let placed = try place(images, layout: layout, base: base, original: payload)
+        var prelink: [[String: Any]] = []
+        for item in placed where item.image.identifier != "com.apple.kernel" {
+            prelink.append(prelinkInfo(item))
+        }
+        let collection = try emitPlaced(placed, base: base, original: try? KDKKernelCollection(payload), prelink: prelink)
+        return try wrap(collection, original: original)
+    }
+
+    // MARK: - Load
+
+    struct Image {
+        var identifier: String
+        var path: String
+        var info: [String: Any]
+        var bytes: [UInt8]
+        var header: KDKMachO.Header
+        var commands: [KDKMachO.LoadCommand]
+        var symbols: [KDKSymbol]
+        var binds: [UInt64: (name: String, addend: Int64, auth: UInt64?)]
+        /// `owner` is the image whose standalone addresses `target` uses.
+        var rebases: [UInt64: (target: UInt64, auth: UInt64?, owner: String)]
+        var codeless: Bool
+    }
+
+    struct Placed {
+        var image: Image
+        var slide: [String: UInt64]
+        var segments: [KDKMachO.Segment]
+    }
+
+    static func loadImages(volume: URL, kernel: URL, identifiers: [String]) throws -> [Image] {
+        var images = [try load(kernel, identifier: "com.apple.kernel", path: "", info: [:])]
+        let extensions = volume.appending(path: "System/Library/Extensions")
+        let bundles = try KernelCacheKDK.kexts(in: extensions)
+        var byID: [String: KernelCacheKDK.Bundle] = [:]
+        for bundle in bundles {
+            if let id = bundle.plist["CFBundleIdentifier"] as? String, byID[id] == nil {
+                byID[id] = bundle
+            }
+        }
+        for identifier in identifiers {
+            guard let bundle = byID[identifier] else {
+                throw PatcherError.fileNotFound("\(identifier) in the staged kernelcache volume")
+            }
+            let executable = bundle.plist["CFBundleExecutable"] as? String ?? ""
+            let infoDir = (bundle.infoPath as NSString).deletingLastPathComponent
+            let candidates = executable.isEmpty ? [] : ["\(infoDir)/MacOS/\(executable)", "\(infoDir)/\(executable)"]
+            if let relative = candidates.first(where: { FileManager.default.fileExists(atPath: extensions.appending(path: $0).path) }) {
+                images.append(try load(extensions.appending(path: relative), identifier: identifier, path: bundle.path, info: bundle.plist))
+            } else {
+                images.append(Image(
+                    identifier: identifier, path: bundle.path, info: bundle.plist, bytes: [],
+                    header: KDKMachO.Header(magic: 0, cpuType: 0, cpuSubtype: 0, fileType: 0, commandCount: 0, commandsSize: 0, flags: 0, reserved: 0),
+                    commands: [], symbols: [], binds: [:], rebases: [:], codeless: true,
+                ))
+            }
+        }
+        return images
+    }
+
+    static func load(_ url: URL, identifier: String, path: String, info: [String: Any]) throws -> Image {
+        let data = try Data(contentsOf: url)
+        let bytes = KDKMachO.Bytes(data: data)
+        let (header, commands) = try KDKMachO.loadCommands(in: bytes, at: 0)
+        var symbols: [KDKSymbol] = []
+        if let symtab = commands.first(where: { $0.command == KDKMachO.lcSymtab }) {
+            symbols = try KDKMachO.symbols(symtab.bytes, in: bytes)
+        }
+        var image = Image(
+            identifier: identifier, path: path, info: info, bytes: [UInt8](data),
+            header: header, commands: commands, symbols: symbols, binds: [:], rebases: [:], codeless: false,
+        )
+        try decodeFixups(&image)
+        return image
+    }
+
+    // MARK: - Fixups
+
+    static func decodeFixups(_ image: inout Image) throws {
+        guard let load = image.commands.first(where: { $0.command == KDKMachO.lcDyldChainedFixups }) else { return }
+        let dataOff = Int(load.bytes.le(UInt32.self, 8))
+        let dataSize = Int(load.bytes.le(UInt32.self, 12))
+        guard dataOff > 0, dataSize > 32, dataOff + dataSize <= image.bytes.count else {
+            throw PatcherError.invalidFormat("\(image.identifier) has a truncated chained-fixup blob")
+        }
+        let blob = Array(image.bytes[dataOff ..< dataOff + dataSize])
+        let starts = Int(blob.le(UInt32.self, 4))
+        let importsOff = Int(blob.le(UInt32.self, 8))
+        let symbolsOff = Int(blob.le(UInt32.self, 12))
+        let importCount = Int(blob.le(UInt32.self, 16))
+        let format = blob.le(UInt32.self, 20)
+        guard format == 1 else {
+            throw PatcherError.invalidFormat("\(image.identifier) uses chained import format \(format)")
+        }
+        var imports: [String] = []
+        for index in 0 ..< importCount {
+            let word = blob.le(UInt32.self, importsOff + index * 4)
+            let nameOff = Int(word >> 9)
+            imports.append(cstring(blob, symbolsOff + nameOff))
+        }
+        let base = imageBase(image)
+        let segCount = Int(blob.le(UInt32.self, starts))
+        let segments = image.commands.compactMap(\.segment)
+        for index in 0 ..< segCount {
+            let relative = Int(blob.le(UInt32.self, starts + 4 + index * 4))
+            if relative == 0 { continue }
+            let record = starts + relative
+            let pageSize = UInt64(blob.le(UInt16.self, record + 4))
+            let pointerFormat = blob.le(UInt16.self, record + 6)
+            let segmentOffset = blob.le(UInt64.self, record + 8)
+            let pages = Int(blob.le(UInt16.self, record + 20))
+            guard pointerFormat == 7, pageSize > 0 else {
+                throw PatcherError.invalidFormat("\(image.identifier) uses chained pointer format \(pointerFormat)")
+            }
+            let recordSize = Int(blob.le(UInt32.self, record))
+            for page in 0 ..< pages {
+                let first = blob.le(UInt16.self, record + 22 + page * 2)
+                if first == 0xFFFF { continue }
+                var chains = [first]
+                if first & 0x8000 != 0 {
+                    chains = []
+                    var cursor = Int(first & 0x7FFF)
+                    while true {
+                        guard 22 + cursor * 2 + 2 <= recordSize else {
+                            throw PatcherError.invalidFormat("\(image.identifier) has a bad fixup chain")
+                        }
+                        let value = blob.le(UInt16.self, record + 22 + cursor * 2)
+                        chains.append(value & 0x7FFF)
+                        cursor += 1
+                        if value & 0x8000 != 0 { break }
+                    }
+                }
+                for chain in chains {
+                    var offset = segmentOffset + UInt64(page) * pageSize + UInt64(chain)
+                    let pageStart = segmentOffset + UInt64(page) * pageSize
+                    while true {
+                        guard offset >= pageStart, offset - pageStart < pageSize else {
+                            throw PatcherError.invalidFormat("\(image.identifier) fixup leaves its page")
+                        }
+                        let fileOffset = try fileOffset(ofVMOffset: offset, segments: segments, base: base)
+                        let raw = image.bytes.le(UInt64.self, fileOffset)
+                        let address = base + offset
+                        let auth: UInt64? = raw >> 63 == 1 ? raw & 0x0007_FFFF_0000_0000 : nil
+                        if raw & (1 << 62) != 0 {
+                            let ordinal = Int(raw & 0xFFFF)
+                            guard imports.indices.contains(ordinal) else {
+                                throw PatcherError.invalidFormat("\(image.identifier) binds import \(ordinal)")
+                            }
+                            let addend = raw >> 63 == 0 ? signExtend((raw >> 32) & 0x7FFFF, bits: 19) : 0
+                            image.binds[address] = (imports[ordinal], addend, auth)
+                        } else {
+                            let field = raw & (raw >> 63 == 1 ? 0xFFFF_FFFF : 0x7FF_FFFF_FFFF)
+                            let high = raw >> 63 == 1 ? 0 : ((raw >> 43) & 0xFF) << 56
+                            image.rebases[address] = (base + field + high, auth, image.identifier)
+                        }
+                        let next = (raw >> 51) & 0x7FF
+                        if next == 0 { break }
+                        offset += next * 4
+                    }
+                }
+            }
+        }
+    }
+
+    /// Standalone chained targets are offsets from the image `__TEXT`.
+    static func imageBase(_ image: Image) -> UInt64 {
+        image.commands.compactMap(\.segment).first { $0.name == "__TEXT" }?.address ?? 0
+    }
+
+    static func fileOffset(ofVMOffset offset: UInt64, segments: [KDKMachO.Segment], base: UInt64) throws -> Int {
+        let address = base + offset
+        for segment in segments where segment.contains(address) || address == segment.address + segment.memorySize {
+            let file = segment.fileOffset + (address - segment.address)
+            guard let value = Int(exactly: file) else {
+                throw PatcherError.invalidFormat("fixup file offset exceeds the host integer range")
+            }
+            return value
+        }
+        // Standalone images store segment_offset as the vm offset from the image base,
+        // and the file is packed from 0, so fall back to the segment that covers it.
+        for segment in segments {
+            let start = segment.address - base
+            if offset >= start, offset < start + segment.fileSize, let value = Int(exactly: segment.fileOffset + (offset - start)) {
+                return value
+            }
+        }
+        throw PatcherError.invalidFormat("fixup at offset 0x\(String(offset, radix: 16)) is outside the image")
+    }
+
+    // MARK: - Resolve
+
+    static func resolve(_ images: inout [Image]) throws {
+        var exports: [String: (address: UInt64, owner: String)] = [:]
+        var aliases: [String: String] = [:]
+        for image in images where !image.codeless {
+            for symbol in image.symbols where symbol.isExternal && !symbol.isUndefined && !symbol.name.isEmpty {
+                if symbol.isIndirect {
+                    aliases[symbol.name] = symbol.indirectName
+                } else if symbol.value != 0, exports[symbol.name] == nil {
+                    exports[symbol.name] = (symbol.value, image.identifier)
+                }
+            }
+        }
+        func lookup(_ name: String, seen: inout Set<String>) -> (address: UInt64, owner: String)? {
+            if let value = exports[name] { return value }
+            guard let next = aliases[name], seen.insert(name).inserted else { return nil }
+            return lookup(next, seen: &seen)
+        }
+        var missing: [String] = []
+        for index in images.indices where !images[index].codeless {
+            for (address, bind) in images[index].binds {
+                var seen = Set<String>()
+                if let target = lookup(bind.name, seen: &seen) {
+                    let resolved = UInt64(bitPattern: Int64(bitPattern: target.address) + bind.addend)
+                    images[index].rebases[address] = (resolved, bind.auth, target.owner)
+                } else if images[index].symbols.contains(where: { $0.name == bind.name && $0.isWeakReference }) {
+                    images[index].rebases[address] = (0, bind.auth, "")
+                } else {
+                    missing.append("\(images[index].identifier) → \(bind.name)")
+                }
+            }
+            images[index].binds.removeAll()
+        }
+        guard missing.isEmpty else {
+            throw PatcherError.invalidFormat("kernelcache mix has unresolved symbols: \(missing.prefix(8).joined(separator: ", "))")
+        }
+    }
+
+    // MARK: - Place
+
+    static func place(_ images: [Image], layout: KernelCacheBase.BuilderLayout, base: UInt64, original: Data) throws -> [Placed] {
+        let originalSegments = (try? KDKKernelCollection(original))?.segments ?? []
+        var names = originalSegments.map(\.name)
+        for image in images where !image.codeless {
+            for segment in image.commands.compactMap(\.segment) where !names.contains(segment.name) {
+                names.append(segment.name)
+            }
+        }
+        if !names.contains("__PRELINK_INFO") { names.append("__PRELINK_INFO") }
+
+        let kernel = images[0]
+        let kexts = Array(images.dropFirst())
+        var cursor = base
+        // Leave room for the collection header at the start of __TEXT.
+        var headerReserve: UInt64 = 0x4000
+        var placements: [String: [String: (address: UInt64, file: UInt64)]] = [:]
+
+        for name in names where name != "__PRELINK_INFO" {
+            cursor = align(cursor, KDKMachO.pageSize)
+            if name == "__TEXT" {
+                cursor += headerReserve
+            }
+            let order: [Image]
+            if name == "__TEXT_EXEC" {
+                order = layout == .kernelLast ? kexts + [kernel] : [kernel] + kexts
+            } else {
+                order = [kernel] + kexts
+            }
+            for image in order where !image.codeless {
+                guard let segment = image.commands.compactMap(\.segment).first(where: { $0.name == name }) else { continue }
+                let size = align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize)
+                placements[image.identifier, default: [:]][name] = (cursor, cursor - base)
+                cursor += size
+            }
+        }
+
+        var placed: [Placed] = []
+        for image in images {
+            var slide: [String: UInt64] = [:]
+            var segments: [KDKMachO.Segment] = []
+            if !image.codeless {
+                for var segment in image.commands.compactMap(\.segment) {
+                    guard let spot = placements[image.identifier]?[segment.name] else { continue }
+                    slide[segment.name] = spot.address &- segment.address
+                    segment.address = spot.address
+                    segment.fileOffset = spot.file
+                    for i in segment.sections.indices {
+                        segment.sections[i].address = segment.sections[i].address &+ slide[segment.name]!
+                        if segment.sections[i].offset != 0 {
+                            segment.sections[i].offset = UInt32(spot.file + UInt64(segment.sections[i].offset) - (image.commands.compactMap(\.segment).first { $0.name == segment.name }!.fileOffset))
+                        }
+                    }
+                    segments.append(segment)
+                }
+            }
+            placed.append(Placed(image: image, slide: slide, segments: segments))
+        }
+        _ = headerReserve
+        return placed
+    }
+
+    static func remap(_ address: UInt64, in placed: Placed) -> UInt64? {
+        for segment in placed.image.commands.compactMap(\.segment) {
+            if address >= segment.address, address - segment.address <= segment.memorySize, let slide = placed.slide[segment.name] {
+                return address &+ slide
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Emit
+
+    /// Every segment lands at `address - base`, the layout the collection fixup walk reads.
+    static func emitPlaced(_ placed: [Placed], base: UInt64, original: KDKKernelCollection?, prelink: [[String: Any]]) throws -> Data {
+        var end: UInt64 = 0x4000
+        for item in placed where !item.image.codeless {
+            for segment in item.segments {
+                end = max(end, segment.fileOffset + align(max(segment.fileSize, 1), 1))
+                end = max(end, segment.address - base + align(segment.memorySize, KDKMachO.pageSize))
+            }
+        }
+        var file = [UInt8](repeating: 0, count: Int(align(end, KDKMachO.pageSize)))
+        var fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)] = []
+
+        for item in placed where !item.image.codeless {
+            try writePlaced(item, into: &file, base: base, fixups: &fixups)
+        }
+        let byID = Dictionary(uniqueKeysWithValues: placed.map { ($0.image.identifier, $0) })
+        for index in fixups.indices where fixups[index].target != 0 {
+            guard let owner = byID[fixups[index].owner], let moved = remap(fixups[index].target, in: owner) else {
+                throw PatcherError.invalidFormat("kernelcache rebase to 0x\(String(fixups[index].target, radix: 16)) is outside \(fixups[index].owner)")
+            }
+            fixups[index].target = moved
+        }
+
+        let info = try prelinkBlob(prelink)
+        let infoAddress = align(base + UInt64(file.count), KDKMachO.pageSize)
+        let infoOffset = infoAddress - base
+        if Int(infoOffset) + info.count > file.count {
+            file += [UInt8](repeating: 0, count: Int(infoOffset) + info.count - file.count)
+        }
+        file.replaceSubrange(Int(infoOffset) ..< Int(infoOffset) + info.count, with: info)
+
+        let fixupBlob = chainedFixups(fixups, base: base, segments: collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(info.count), original: original))
+        let fixupAddress = align(base + UInt64(file.count), 8)
+        let fixupOffset = fixupAddress - base
+        if Int(fixupOffset) + fixupBlob.count > file.count {
+            file += [UInt8](repeating: 0, count: Int(fixupOffset) + fixupBlob.count - file.count)
+        }
+        file.replaceSubrange(Int(fixupOffset) ..< Int(fixupOffset) + fixupBlob.count, with: fixupBlob)
+        // Pointer slots hold the chain encoding, which the collection fixup walk reads.
+        encodeChains(&file, fixups: fixups, base: base)
+
+        let segments = collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(info.count), original: original, linkeditEnd: fixupOffset + UInt64(fixupBlob.count))
+        let header = collectionHeader(
+            placed: placed, base: base, segments: segments, original: original,
+            fixupOffset: fixupOffset, fixupSize: UInt64(fixupBlob.count),
+        )
+        guard header.count <= 0x4000 else {
+            throw PatcherError.invalidFormat("kernel collection header is \(header.count) bytes")
+        }
+        file.replaceSubrange(0 ..< header.count, with: header)
+        return Data(file)
+    }
+
+    static func writePlaced(_ item: Placed, into file: inout [UInt8], base: UInt64, fixups: inout [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)]) throws {
+        let image = item.image
+        for segment in image.commands.compactMap(\.segment) {
+            guard let slide = item.slide[segment.name], segment.fileSize > 0 else { continue }
+            let source = Int(segment.fileOffset)
+            let count = Int(segment.fileSize)
+            guard source + count <= image.bytes.count else {
+                throw PatcherError.invalidFormat("\(image.identifier) segment \(segment.name) is truncated")
+            }
+            let dest = Int((segment.address &+ slide) - base)
+            guard dest + count <= file.count else {
+                throw PatcherError.invalidFormat("\(image.identifier) does not fit in the collection")
+            }
+            file.replaceSubrange(dest ..< dest + count, with: image.bytes[source ..< source + count])
+        }
+        // Entry header and load commands, rewritten for the collection.
+        let entryAddress = (imageBase(image) &+ (item.slide["__TEXT"] ?? 0))
+        let entryOffset = Int(entryAddress - base)
+        var commands = image.commands
+        for i in commands.indices {
+            if var segment = commands[i].segment, let slide = item.slide[segment.name] {
+                let oldFile = segment.fileOffset
+                segment.address &+= slide
+                segment.fileOffset = segment.address - base
+                for s in segment.sections.indices {
+                    segment.sections[s].address &+= slide
+                    if segment.sections[s].offset != 0 {
+                        segment.sections[s].offset = UInt32(segment.fileOffset + UInt64(segment.sections[s].offset) - oldFile)
+                    }
+                }
+                commands[i].segment = segment
+            } else {
+                relocateLinkedit(&commands[i], image: image, item: item, base: base)
+            }
+        }
+        var header = image.header
+        header.flags &= ~KDKMachO.mhDylibInCache
+        var encoded = header.bytes
+        for command in commands {
+            if let segment = command.segment {
+                KDKMachO.write(segment, to: &encoded)
+            } else {
+                encoded += command.bytes
+            }
+        }
+        guard entryOffset + encoded.count <= file.count else {
+            throw PatcherError.invalidFormat("\(image.identifier) header does not fit")
+        }
+        file.replaceSubrange(entryOffset ..< entryOffset + encoded.count, with: encoded)
+
+        try retargetCode(&file, item: item, base: base)
+        try retargetSymbols(&file, item: item, base: base)
+
+        for (address, rebase) in image.rebases {
+            guard let placedAddress = remap(address, in: item) else { continue }
+            // Targets stay at their standalone addresses until every image is placed.
+            fixups.append((placedAddress, rebase.target, rebase.auth, rebase.owner))
+        }
+    }
+
+    /// Remap a standalone address if it belongs to any placed image. Called again
+    /// after all images are written, from `emitPlaced`, for cross-image targets.
+    static func remapAnywhere(_ address: UInt64, placed: [Placed]) -> UInt64? {
+        for item in placed {
+            if let moved = remap(address, in: item) { return moved }
+        }
+        return nil
+    }
+
+    static func relocateLinkedit(_ command: inout KDKMachO.LoadCommand, image: Image, item: Placed, base: UInt64) {
+        guard let link = image.commands.compactMap(\.segment).first(where: { $0.name == "__LINKEDIT" }),
+              let slide = item.slide["__LINKEDIT"] else { return }
+        let newLink = link.fileOffset &+ slide // standalone file offset plus... identity uses address
+        let placedLinkFile = (link.address &+ slide) - base
+        let delta = Int64(placedLinkFile) - Int64(link.fileOffset)
+        func bump(_ field: Int) {
+            let old = command.bytes.le(UInt32.self, field)
+            if old != 0 {
+                command.bytes.setLE(UInt32(Int64(old) + delta), at: field)
+            }
+        }
+        switch command.command {
+        case KDKMachO.lcSymtab: bump(8); bump(16)
+        case KDKMachO.lcDysymtab:
+            for field in [32, 40, 48, 56, 64, 72] { bump(field) }
+        case KDKMachO.lcDyldChainedFixups, KDKMachO.lcFunctionStarts, KDKMachO.lcDataInCode,
+             KDKMachO.lcDyldExportsTrie, KDKMachO.lcCodeSignature:
+            bump(8)
+        default: break
+        }
+        _ = newLink
+    }
+
+    static func retargetCode(_ file: inout [UInt8], item: Placed, base: UInt64) throws {
+        let image = item.image
+        for section in image.commands.compactMap(\.segment).flatMap(\.sections) where section.size >= 4 && section.flags & 0x8000_0400 != 0 {
+            var address = section.address
+            let end = section.address + section.size
+            while address + 4 <= end {
+                guard let oldOff = fileOffsetInImage(image, address: address) else { break }
+                let word = image.bytes.le(UInt32.self, oldOff)
+                guard let newPC = remap(address, in: item) else { address += 4; continue }
+                let newOff = Int(newPC - base)
+                if word & 0x9F00_0000 == 0x9000_0000 {
+                    let page = KDKInstruction.adrp(word, address)
+                    if let target = pageTarget(image, adrp: address, page: page), let moved = remap(target, in: item),
+                       let encoded = ARM64Encoder.encodeADRP(rd: word & 31, pc: newPC, target: moved)
+                    {
+                        file.replaceSubrange(newOff ..< newOff + 4, with: [UInt8](encoded))
+                        if let pair = pageOffsetInstruction(image, after: address, register: word & 31),
+                           let movedPair = remap(pair.address, in: item),
+                           let rewritten = ARM64Encoder.retargetPageOffset(pair.word, offset: UInt32(moved & 0xFFF))
+                        {
+                            let pairOff = Int(movedPair - base)
+                            file.replaceSubrange(pairOff ..< pairOff + 4, with: [UInt8](rewritten))
+                        }
+                    }
+                } else if let target = KDKInstruction.branch(word, address), remap(target, in: item) != nil,
+                          ARM64Inst.isBorBL(word), let moved = remap(target, in: item)
+                {
+                    let delta = Int(Int64(bitPattern: moved) - Int64(bitPattern: newPC))
+                    let encoded = word & 0x8000_0000 == 0
+                        ? ARM64Encoder.encodeB(from: 0, to: delta)
+                        : ARM64Encoder.encodeBL(from: 0, to: delta)
+                    if let encoded {
+                        file.replaceSubrange(newOff ..< newOff + 4, with: [UInt8](encoded))
+                    }
+                }
+                address += 4
+            }
+        }
+    }
+
+    static func pageTarget(_ image: Image, adrp: UInt64, page: UInt64) -> UInt64? {
+        guard let pair = pageOffsetInstruction(image, after: adrp, register: image.bytes.le(UInt32.self, fileOffsetInImage(image, address: adrp) ?? 0) & 31) else {
+            return contains(image, page) ? page : nil
+        }
+        guard let scale = pageOffsetScale(pair.word) else { return nil }
+        let target = page + UInt64(((pair.word >> 10) & 0xFFF) * scale)
+        return contains(image, target) ? target : nil
+    }
+
+    static func pageOffsetInstruction(_ image: Image, after adrp: UInt64, register: UInt32) -> (address: UInt64, word: UInt32)? {
+        var address = adrp + 4
+        for _ in 0 ..< 8 {
+            guard let off = fileOffsetInImage(image, address: address) else { return nil }
+            let word = image.bytes.le(UInt32.self, off)
+            if pageOffsetScale(word) != nil, (word >> 5) & 31 == register {
+                return (address, word)
+            }
+            address += 4
+        }
+        return nil
+    }
+
+    static func pageOffsetScale(_ word: UInt32) -> UInt32? {
+        // ADD/SUB immediate and unsigned LDR/STR, the forms retargetPageOffset accepts.
+        if word & 0x7F00_0000 == 0x1100_0000 || word & 0x7F00_0000 == 0x5100_0000 { return (word >> 22) & 1 == 1 ? 4096 : 1 }
+        if word & 0x3B00_0000 == 0x3900_0000 { return 1 << ((word >> 30) & 3) }
+        return nil
+    }
+
+    static func retargetSymbols(_ file: inout [UInt8], item: Placed, base: UInt64) throws {
+        guard let symtab = item.image.commands.first(where: { $0.command == KDKMachO.lcSymtab }),
+              let link = item.image.commands.compactMap(\.segment).first(where: { $0.name == "__LINKEDIT" }),
+              let slide = item.slide["__LINKEDIT"] else { return }
+        let oldSym = Int(symtab.bytes.le(UInt32.self, 8))
+        let count = Int(symtab.bytes.le(UInt32.self, 12))
+        let placedSym = Int(Int64(oldSym) + Int64((link.address &+ slide) - base) - Int64(link.fileOffset))
+        for index in 0 ..< count {
+            let at = placedSym + index * KDKMachO.nlistSize
+            guard at + 16 <= file.count else { break }
+            let type = file[at + 4]
+            let value = file.le(UInt64.self, at + 8)
+            if type & 0x0E == 0x0E, value != 0, let moved = remap(value, in: item) {
+                file.setLE(moved, at: at + 8)
+            }
+        }
+    }
+
+    // MARK: - Collection metadata
+
+    static func collectionSegments(
+        _ placed: [Placed], base: UInt64, infoAddress: UInt64, infoSize: UInt64,
+        original: KDKKernelCollection?, linkeditEnd: UInt64? = nil,
+    ) -> [KDKMachO.Segment] {
+        var names: [String] = []
+        for item in placed {
+            for segment in item.segments where !names.contains(segment.name) {
+                names.append(segment.name)
+            }
+        }
+        if !names.contains("__PRELINK_INFO") { names.append("__PRELINK_INFO") }
+        var segments: [KDKMachO.Segment] = []
+        for name in names {
+            if name == "__PRELINK_INFO" {
+                segments.append(segment(name: name, address: infoAddress, size: align(infoSize, KDKMachO.pageSize), file: infoAddress - base, prot: 1, original: original))
+                continue
+            }
+            let parts = placed.flatMap(\.segments).filter { $0.name == name }
+            guard let first = parts.min(by: { $0.address < $1.address }),
+                  let last = parts.max(by: { $0.address + $0.memorySize < $1.address + $1.memorySize }) else { continue }
+            var start = first.address
+            var file = first.fileOffset
+            if name == "__TEXT" {
+                start = base
+                file = 0
+            }
+            var end = last.address + align(last.memorySize, KDKMachO.pageSize)
+            if name == "__LINKEDIT", let linkeditEnd {
+                end = max(end, base + linkeditEnd)
+            }
+            let prot = original?.segments.first { $0.name == name }
+            segments.append(segment(
+                name: name, address: start, size: end - start, file: file,
+                prot: prot?.initialProtection ?? (name.contains("TEXT") ? 5 : 3),
+                original: original,
+            ))
+        }
+        return segments
+    }
+
+    static func segment(name: String, address: UInt64, size: UInt64, file: UInt64, prot: UInt32, original: KDKKernelCollection?) -> KDKMachO.Segment {
+        let source = original?.segments.first { $0.name == name }
+        return KDKMachO.Segment(
+            command: KDKMachO.lcSegment64, commandSize: UInt32(KDKMachO.segmentCommandSize),
+            name: name, address: address, memorySize: size, fileOffset: file, fileSize: size,
+            maxProtection: source?.maxProtection ?? prot, initialProtection: source?.initialProtection ?? prot,
+            sectionCount: 0, flags: 0, sections: [],
+        )
+    }
+
+    static func collectionHeader(
+        placed: [Placed], base: UInt64, segments: [KDKMachO.Segment], original: KDKKernelCollection?,
+        fixupOffset: UInt64, fixupSize: UInt64,
+    ) -> [UInt8] {
+        var commands: [UInt8] = []
+        for segment in segments {
+            KDKMachO.write(segment, to: &commands)
+        }
+        if let thread = original?.unixThread ?? placed.first?.image.commands.first(where: { $0.command == KDKMachO.lcUnixThread }) {
+            var raw = thread.bytes
+            if let kernel = placed.first, raw.count >= 8 + 272 {
+                let pcAt = 8 + 256
+                let old = raw.le(UInt64.self, pcAt)
+                if let moved = remap(old, in: kernel) {
+                    raw.setLE(moved, at: pcAt)
+                }
+            }
+            commands += raw
+        }
+        for item in placed where !item.image.codeless {
+            let address = remap(imageBase(item.image), in: item) ?? base
+            commands += filesetEntry(identifier: item.image.identifier, address: address, fileOffset: address - base)
+        }
+        var fixup: [UInt8] = []
+        for word: UInt32 in [KDKMachO.lcDyldChainedFixups, 16, UInt32(fixupOffset), UInt32(fixupSize)] {
+            fixup.appendLE(word)
+        }
+        commands += fixup
+        let cpu = original?.header.cpuSubtype ?? placed.first?.image.header.cpuSubtype ?? 2
+        var header = KDKMachO.Header(
+            magic: KDKMachO.magic64, cpuType: 0x0100_000C, cpuSubtype: cpu,
+            fileType: KDKMachO.mhFileset, commandCount: UInt32(segments.count + 1 + placed.filter { !$0.image.codeless }.count + 1),
+            commandsSize: UInt32(commands.count), flags: original?.header.flags ?? 0x0020_0085, reserved: 0,
+        )
+        // Recount commands from the bytes actually written.
+        header.commandCount = UInt32(segments.count + (original?.unixThread != nil || placed.first?.image.commands.contains { $0.command == KDKMachO.lcUnixThread } == true ? 1 : 0) + placed.filter { !$0.image.codeless }.count + 1)
+        return header.bytes + commands
+    }
+
+    static func filesetEntry(identifier: String, address: UInt64, fileOffset: UInt64) -> [UInt8] {
+        var name = Array(identifier.utf8) + [0]
+        let size = align(UInt64(32 + name.count), 8)
+        name += [UInt8](repeating: 0, count: Int(size) - 32 - name.count)
+        var raw: [UInt8] = []
+        raw.appendLE(KDKMachO.lcFilesetEntry)
+        raw.appendLE(UInt32(size))
+        raw.appendLE(address)
+        raw.appendLE(fileOffset)
+        raw.appendLE(UInt32(32))
+        raw.appendLE(UInt32(0))
+        raw += name
+        return raw
+    }
+
+    static func prelinkInfo(_ item: Placed) -> [String: Any] {
+        var info = item.image.info
+        info["CFBundleIdentifier"] = item.image.identifier
+        if !item.image.path.isEmpty {
+            info["_PrelinkBundlePath"] = "/System/Library/Extensions/\(item.image.path)"
+        }
+        if !item.image.codeless, let text = item.segments.first(where: { $0.name == "__TEXT" }) {
+            info["_PrelinkExecutableLoadAddr"] = text.address
+            info["_PrelinkExecutableSize"] = item.segments.reduce(UInt64(0)) { $0 + $1.memorySize }
+            info["_PrelinkExecutableSourceAddr"] = text.address
+        }
+        return info
+    }
+
+    static func prelinkBlob(_ infos: [[String: Any]]) throws -> [UInt8] {
+        let plist = ["_PrelinkInfoDictionary": infos]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        return [UInt8](data)
+    }
+
+    // MARK: - Collection fixups
+
+    static func chainedFixups(_ fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64, segments: [KDKMachO.Segment]) -> [UInt8] {
+        let sites = fixups.sorted { $0.address < $1.address }
+        var starts: [UInt8] = []
+        starts.appendLE(UInt32(segments.count))
+        starts += [UInt8](repeating: 0, count: segments.count * 4)
+        for (index, segment) in segments.enumerated() {
+            let pages = Int(align(segment.memorySize, 0x1000) / 0x1000)
+            let inSegment = sites.filter { $0.address >= segment.address && $0.address < segment.address + segment.memorySize }
+            guard pages > 0, !inSegment.isEmpty else { continue }
+            var pageStarts = [UInt16](repeating: 0xFFFF, count: pages)
+            var overflow: [UInt16] = []
+            for page in 0 ..< pages {
+                let pageAddress = segment.address + UInt64(page) * 0x1000
+                let pageSites = inSegment.filter { $0.address >= pageAddress && $0.address < pageAddress + 0x1000 }
+                guard let first = pageSites.first else { continue }
+                pageStarts[page] = UInt16(first.address - pageAddress)
+            }
+            starts.pad(to: 8)
+            let record = starts.count
+            starts.setLE(UInt32(starts.count), at: 4 + index * 4)
+            starts.appendLE(UInt32(22 + 2 * pageStarts.count))
+            starts.appendLE(UInt16(0x1000))
+            starts.appendLE(UInt16(7))
+            starts.appendLE(segment.address - base)
+            starts.appendLE(UInt32(0))
+            starts.appendLE(UInt16(pageStarts.count))
+            for start in pageStarts { starts.appendLE(start) }
+            _ = overflow
+            _ = record
+        }
+        var out: [UInt8] = []
+        for word: UInt32 in [0, 32, 32 + UInt32(starts.count), 32 + UInt32(starts.count), 0, 1, 0] {
+            out.appendLE(word)
+        }
+        out.padTo(32)
+        out += starts
+        out.pad(to: 8)
+        return out
+    }
+
+    static func encodeChains(_ file: inout [UInt8], fixups: [(address: UInt64, target: UInt64, auth: UInt64?, owner: String)], base: UInt64) {
+        let sites = fixups.sorted { $0.address < $1.address }
+        for (index, site) in sites.enumerated() {
+            let offset = Int(site.address - base)
+            guard offset >= 0, offset + 8 <= file.count else { continue }
+            var next: UInt64 = 0
+            if index + 1 < sites.count {
+                let delta = sites[index + 1].address - site.address
+                let samePage = (site.address & ~0xFFF) == (sites[index + 1].address & ~0xFFF)
+                if samePage, delta % 4 == 0, delta / 4 <= 0x7FF {
+                    next = delta / 4
+                }
+            }
+            let field = site.target == 0 ? 0 : site.target - base
+            var word = next << 51
+            if let auth = site.auth {
+                word |= 1 << 63 | (auth & 0x0007_FFFF_0000_0000)
+                word |= field & 0xFFFF_FFFF
+            } else {
+                word |= field & 0x7FF_FFFF_FFFF
+                word |= ((field >> 56) & 0xFF) << 43
+            }
+            file.setLE(word, at: offset)
+        }
+    }
+
+    // MARK: - Wrap
+
+    static func wrap(_ payload: Data, original: Data) throws -> Data {
+        if let im4p = try? IM4P(original) {
+            return try IM4PHandler.repack(patchedPayload: payload, original: im4p, paypSource: original)
+        }
+        return try IM4P(fourcc: "krnl", description: "KernelCacheBuilder", payload: payload, compression: nil).data
+    }
+
+    static func payload(of data: Data) throws -> Data {
+        if let im4p = try? IM4P(data) { return try im4p.payload() }
+        return data
+    }
+
+    static func collectionBase(_ payload: Data) throws -> UInt64 {
+        if let collection = try? KDKKernelCollection(payload) {
+            return collection.baseAddress
+        }
+        return 0xFFFF_FFF0_0700_4000
+    }
+
+    // MARK: - Helpers
+
+    static func fileOffsetInImage(_ image: Image, address: UInt64) -> Int? {
+        for segment in image.commands.compactMap(\.segment) where segment.contains(address) {
+            return Int(segment.fileOffset + (address - segment.address))
+        }
+        return nil
+    }
+
+    static func contains(_ image: Image, _ address: UInt64) -> Bool {
+        image.commands.compactMap(\.segment).contains { address >= $0.address && address - $0.address <= $0.memorySize }
+    }
+
+    static func align(_ value: UInt64, _ alignment: UInt64) -> UInt64 {
+        (value + alignment - 1) / alignment * alignment
+    }
+
+    static func cstring(_ bytes: [UInt8], _ offset: Int) -> String {
+        guard offset >= 0, offset < bytes.count else { return "" }
+        let end = bytes[offset...].firstIndex(of: 0) ?? bytes.endIndex
+        return String(decoding: bytes[offset ..< end], as: UTF8.self)
+    }
+
+    static func signExtend(_ value: UInt64, bits: Int) -> Int64 {
+        let shift = 64 - bits
+        return Int64(bitPattern: value << shift) >> shift
+    }
+}
