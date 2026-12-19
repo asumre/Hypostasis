@@ -313,13 +313,17 @@ enum KernelCollectionLinker {
     /// no longer ends where `__PRELINK_INFO` begins.
     static func collectionSegment(for name: String) -> String? {
         switch name {
-        case "__PRELINK_TEXT", "__DATA_CONST", "__DATA_SPTM",
+        case "__PRELINK_TEXT", "__DATA_CONST",
              "__TEXT_EXEC", "__TEXT_BOOT_EXEC", "__PRELINK_INFO", "__DATA", "__LINKEDIT":
             return name
         case "__TEXT":
             // Fileset boot reads kext and kernel __TEXT from the collection's
             // __PRELINK_TEXT. The collection __TEXT segment is only the header.
             return "__PRELINK_TEXT"
+        case "__DATA_SPTM":
+            // The collection keeps an early __DATA_SPTM for iBoot. The kernel's
+            // own __DATA_SPTM is the copy at the start of collection __DATA.
+            return "__DATA"
         case "__LASTDATA_CONST":
             return "__DATA_CONST"
         case "__KLD", "__LAST":
@@ -357,6 +361,14 @@ enum KernelCollectionLinker {
             cursor = align(cursor, KDKMachO.pageSize)
             if name == "__TEXT" {
                 cursor += headerReserve
+            }
+            if name == "__DATA_SPTM" {
+                // iBoot loads this range before the kernel runs. The kernel
+                // header points at the second copy, placed with __DATA.
+                if let sptm = kernel.commands.compactMap(\.segment).first(where: { $0.name == "__DATA_SPTM" }) {
+                    cursor += align(max(sptm.memorySize, sptm.fileSize), KDKMachO.pageSize)
+                }
+                continue
             }
             let order: [Image]
             if name == "__TEXT_EXEC" {
@@ -581,6 +593,22 @@ enum KernelCollectionLinker {
 
         for item in placed where !item.image.codeless {
             try writePlaced(item, into: &file, base: base, fixups: &fixups)
+        }
+        // iBoot's __DATA_SPTM range is the early copy. The kernel reads the
+        // copy that writePlaced stored at the start of __DATA.
+        if let kernel = placed.first,
+           let source = kernel.image.commands.compactMap(\.segment).first(where: { $0.name == "__DATA_SPTM" }),
+           source.fileSize > 0,
+           let early = collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original)
+            .first(where: { $0.name == "__DATA_SPTM" })
+        {
+            let from = Int(source.fileOffset)
+            let count = Int(source.fileSize)
+            let dest = Int(early.fileOffset)
+            guard from + count <= kernel.image.bytes.count, dest + count <= file.count else {
+                throw PatcherError.invalidFormat("the kernel __DATA_SPTM segment does not fit in the collection")
+            }
+            file.replaceSubrange(dest ..< dest + count, with: kernel.image.bytes[from ..< from + count])
         }
         let byID = Dictionary(uniqueKeysWithValues: placed.map { ($0.image.identifier, $0) })
         for index in fixups.indices where fixups[index].target != 0 {
@@ -875,6 +903,19 @@ enum KernelCollectionLinker {
             }
             if name == "__PRELINK_INFO" {
                 segments.append(segment(name: name, address: infoAddress, size: align(infoSize, KDKMachO.pageSize), file: infoAddress - base, prot: 1, original: original))
+                continue
+            }
+            if name == "__DATA_SPTM" {
+                guard let kernel = placed.first,
+                      let source = kernel.image.commands.compactMap(\.segment).first(where: { $0.name == "__DATA_SPTM" })
+                else { continue }
+                let size = align(max(source.memorySize, source.fileSize), KDKMachO.pageSize)
+                let constParts = placed.flatMap(\.segments).filter {
+                    collectionSegment(for: $0.name) == "__DATA_CONST" && ($0.memorySize > 0 || $0.fileSize > 0)
+                }
+                guard let last = constParts.max(by: { $0.address + $0.memorySize < $1.address + $1.memorySize }) else { continue }
+                let start = align(last.address + align(max(last.memorySize, last.fileSize), KDKMachO.pageSize), KDKMachO.pageSize)
+                segments.append(segment(name: name, address: start, size: size, file: start - base, prot: 1, original: original))
                 continue
             }
             let parts = placed.flatMap(\.segments).filter {

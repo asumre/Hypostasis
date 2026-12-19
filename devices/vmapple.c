@@ -40,16 +40,15 @@ static void pvpanic_report_text(HvVmapple *b) {
             if (!hit) break;
             p = hit;
             size_t n = 0;
-            while (p + n < end && n < 3000 && (p[n] == '\n' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
-            /* Skip the printf formats stored in the kernel image. */
-            if (n > 40 && !memchr(p, '%', n)) {
-                /* The log goes on past NULs (backtrace, kexts): print what reads as text. */
+            while (p + n < end && n < 3000 && p[n] && (p[n] == '\n' || p[n] == '\t' || (p[n] >= 32 && p[n] < 127))) n++;
+            /* Skip the printf formats and other static strings in the kernel image.
+               A real panic names the CPU and the caller. */
+            if (n > 40 && !memchr(p, '%', n) && memmem(p, n, "caller ", 7)) {
                 char out[6001];
                 size_t j = 0;
-                for (size_t i = 0; i < 6000 && p + i < end && j < 6000; i++) {
+                for (size_t i = 0; i < n && j < 6000; i++) {
                     uint8_t c = p[i];
                     if (c == '\n' || c == '\t' || (c >= 32 && c < 127)) out[j++] = (char)c;
-                    else if (c == 0 && j && out[j - 1] != '\n') out[j++] = '\n';
                 }
                 out[j] = 0;
                 fprintf(stderr, "hengevm: panic text at PA %llx:\n%s\n", (unsigned long long)(VMAPPLE_MEM + (uint64_t)(p - b->ram)), out);
