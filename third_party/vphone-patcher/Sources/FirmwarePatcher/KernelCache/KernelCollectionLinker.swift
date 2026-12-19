@@ -45,7 +45,7 @@ enum KernelCollectionLinker {
         // on the blob's size. Reserve a page past the first estimate.
         let reserved = try prelinkBlob(prelink).count + Int(KDKMachO.pageSize)
         let tail = try placeTail(placed, base: base, prelinkSize: reserved)
-        placed = tail.placed
+        placed = anchorEmptySegments(tail.placed, at: tail.infoAddress, base: base)
         prelink = []
         for item in placed where item.image.identifier != "com.apple.kernel" {
             prelink.append(prelinkInfo(item))
@@ -300,15 +300,44 @@ enum KernelCollectionLinker {
 
     // MARK: - Place
 
-    static func place(_ images: [Image], layout: KernelCacheBase.BuilderLayout, base: UInt64, original: Data) throws -> [Placed] {
-        let originalSegments = (try? KDKKernelCollection(original))?.segments ?? []
-        var names = originalSegments.map(\.name)
+    /// Segments a stock collection names. iBoot's load properties describe
+    /// only these, in this order.
+    static let collectionSegmentOrder = [
+        "__TEXT", "__PRELINK_TEXT", "__DATA_CONST", "__DATA_SPTM",
+        "__TEXT_EXEC", "__TEXT_BOOT_EXEC", "__PRELINK_INFO", "__DATA", "__LINKEDIT",
+    ]
+
+    /// Where a fileset segment's bytes sit in the collection. The kernel keeps
+    /// segments the collection header does not name; Apple folds those into the
+    /// segment iBoot maps, and a mix has to do the same or `__TEXT_BOOT_EXEC`
+    /// no longer ends where `__PRELINK_INFO` begins.
+    static func collectionSegment(for name: String) -> String? {
+        switch name {
+        case "__TEXT", "__PRELINK_TEXT", "__DATA_CONST", "__DATA_SPTM",
+             "__TEXT_EXEC", "__TEXT_BOOT_EXEC", "__PRELINK_INFO", "__DATA", "__LINKEDIT":
+            return name
+        case "__LASTDATA_CONST":
+            return "__DATA_CONST"
+        case "__KLD", "__LAST":
+            return "__TEXT_EXEC"
+        case "__KLDDATA", "__BOOTDATA":
+            return "__DATA"
+        case "__LINKINFO":
+            return "__LINKEDIT"
+        default:
+            return nil
+        }
+    }
+
+    static func place(_ images: [Image], layout: KernelCacheBase.BuilderLayout, base: UInt64, original _: Data) throws -> [Placed] {
         for image in images where !image.codeless {
-            for segment in image.commands.compactMap(\.segment) where !names.contains(segment.name) {
-                names.append(segment.name)
+            for segment in image.commands.compactMap(\.segment) where segment.memorySize > 0 || segment.fileSize > 0 {
+                guard collectionSegment(for: segment.name) != nil else {
+                    throw PatcherError.invalidFormat("\(image.identifier) segment \(segment.name) has no place in the collection")
+                }
             }
         }
-        if !names.contains("__PRELINK_INFO") { names.append("__PRELINK_INFO") }
+        let names = collectionSegmentOrder
 
         let kernel = images[0]
         let kexts = Array(images.dropFirst())
@@ -335,10 +364,12 @@ enum KernelCollectionLinker {
                 // A KPI pseudo-kext has no __TEXT. Its header sits in front of
                 // __LINKEDIT, so the whole file is placed as one blob below.
                 guard image.commands.contains(where: { $0.segment?.name == "__TEXT" }) else { continue }
-                guard let segment = image.commands.compactMap(\.segment).first(where: { $0.name == name }) else { continue }
-                let size = align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize)
-                placements[image.identifier, default: [:]][name] = (cursor, cursor - base)
-                cursor += size
+                for segment in image.commands.compactMap(\.segment) where collectionSegment(for: segment.name) == name {
+                    let size = align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize)
+                    guard size > 0 else { continue }
+                    placements[image.identifier, default: [:]][segment.name] = (cursor, cursor - base)
+                    cursor += size
+                }
             }
         }
 
@@ -386,7 +417,7 @@ enum KernelCollectionLinker {
         var cursor = base
         for item in placed {
             for segment in item.segments {
-                cursor = max(cursor, segment.address + align(segment.memorySize, KDKMachO.pageSize))
+                cursor = max(cursor, segment.address + align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize))
             }
         }
         cursor = align(cursor, KDKMachO.pageSize)
@@ -395,7 +426,7 @@ enum KernelCollectionLinker {
 
         var finished: [Placed] = []
         for item in placed where !item.image.codeless && item.image.commands.contains(where: { $0.segment?.name == "__TEXT" }) {
-            finished.append(try placeSegment("__DATA", of: item, at: &cursor, base: base))
+            finished.append(try placeSegments(in: "__DATA", of: item, at: &cursor, base: base))
         }
         // Header-only kexts sit at the start of __LINKEDIT, before the real
         // linkedit bytes, so the collection segment can cover their headers.
@@ -414,17 +445,41 @@ enum KernelCollectionLinker {
             if let header = headers[item.image.identifier] {
                 current = try placeHeaderBlob(current, at: header, base: base)
             } else if !item.image.codeless {
-                current = try placeSegment("__LINKEDIT", of: current, at: &cursor, base: base)
+                current = try placeSegments(in: "__LINKEDIT", of: current, at: &cursor, base: base)
             }
             finished.append(current)
         }
         return (finished, infoAddress)
     }
 
-    static func placeSegment(_ name: String, of item: Placed, at cursor: inout UInt64, base: UInt64) throws -> Placed {
-        guard let original = item.image.commands.compactMap(\.segment).first(where: { $0.name == name }) else {
-            return item
+    /// Places every fileset segment whose bytes belong in collection segment `group`.
+    static func placeSegments(in group: String, of item: Placed, at cursor: inout UInt64, base: UInt64) throws -> Placed {
+        var next = item
+        for original in item.image.commands.compactMap(\.segment) where collectionSegment(for: original.name) == group {
+            let size = align(max(original.memorySize, original.fileSize), KDKMachO.pageSize)
+            guard size > 0 else { continue }
+            next = try placeSegment(original, of: next, at: &cursor, base: base)
         }
+        return next
+    }
+
+    /// Empty kernel segments keep a fileset address inside the collection.
+    static func anchorEmptySegments(_ placed: [Placed], at address: UInt64, base: UInt64) -> [Placed] {
+        placed.map { item in
+            var next = item
+            for original in item.image.commands.compactMap(\.segment) where original.memorySize == 0 && original.fileSize == 0 {
+                guard next.slide[original.name] == nil else { continue }
+                var segment = original
+                segment.address = address
+                segment.fileOffset = address - base
+                next.slide[original.name] = address &- original.address
+                next.segments.append(segment)
+            }
+            return next
+        }
+    }
+
+    static func placeSegment(_ original: KDKMachO.Segment, of item: Placed, at cursor: inout UInt64, base: UInt64) throws -> Placed {
         cursor = align(cursor, KDKMachO.pageSize)
         var segment = original
         let slide = cursor &- original.address
@@ -444,7 +499,7 @@ enum KernelCollectionLinker {
             }
         }
         var next = item
-        next.slide[name] = slide
+        next.slide[original.name] = slide
         next.segments.append(segment)
         cursor += align(max(segment.memorySize, segment.fileSize), KDKMachO.pageSize)
         return next
@@ -792,20 +847,15 @@ enum KernelCollectionLinker {
         _ placed: [Placed], base: UInt64, infoAddress: UInt64, infoSize: UInt64,
         original: KDKKernelCollection?, linkeditEnd: UInt64? = nil,
     ) -> [KDKMachO.Segment] {
-        var names: [String] = []
-        for item in placed {
-            for segment in item.segments where !names.contains(segment.name) {
-                names.append(segment.name)
-            }
-        }
-        if !names.contains("__PRELINK_INFO") { names.append("__PRELINK_INFO") }
         var segments: [KDKMachO.Segment] = []
-        for name in names {
+        for name in collectionSegmentOrder {
             if name == "__PRELINK_INFO" {
                 segments.append(segment(name: name, address: infoAddress, size: align(infoSize, KDKMachO.pageSize), file: infoAddress - base, prot: 1, original: original))
                 continue
             }
-            let parts = placed.flatMap(\.segments).filter { $0.name == name }
+            let parts = placed.flatMap(\.segments).filter {
+                collectionSegment(for: $0.name) == name && ($0.memorySize > 0 || $0.fileSize > 0)
+            }
             guard let first = parts.min(by: { $0.address < $1.address }),
                   let last = parts.max(by: { $0.address + $0.memorySize < $1.address + $1.memorySize }) else { continue }
             var start = first.address
@@ -814,7 +864,7 @@ enum KernelCollectionLinker {
                 start = base
                 file = 0
             }
-            var end = last.address + align(last.memorySize, KDKMachO.pageSize)
+            var end = last.address + align(max(last.memorySize, last.fileSize), KDKMachO.pageSize)
             if name == "__LINKEDIT", let linkeditEnd {
                 end = max(end, base + linkeditEnd)
             }
@@ -852,9 +902,15 @@ enum KernelCollectionLinker {
                 // LC_UNIXTHREAD: cmd, cmdsize, flavor, count, then the
                 // arm_thread_state64. PC is the register after x0–x28, fp, lr and sp.
                 let pcAt = 272
-                let old = raw.le(UInt64.self, pcAt)
+                // The staged kernel's thread was rewritten by extraction. The
+                // collection thread still names the stock entry, which is not
+                // an address in that standalone kernel once export packed it.
+                let staged = kernel.image.commands.first { $0.command == KDKMachO.lcUnixThread }
+                let old = (staged?.bytes.count ?? 0) >= 280 ? staged!.bytes.le(UInt64.self, pcAt) : raw.le(UInt64.self, pcAt)
                 if let moved = remap(old, in: kernel) {
                     raw.setLE(moved, at: pcAt)
+                } else if let boot = kernel.segments.first(where: { $0.name == "__TEXT_BOOT_EXEC" }) {
+                    raw.setLE(boot.address, at: pcAt)
                 }
             }
             commands += raw

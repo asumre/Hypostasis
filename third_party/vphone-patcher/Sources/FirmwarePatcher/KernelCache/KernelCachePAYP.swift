@@ -75,7 +75,17 @@ enum KernelCachePAYP {
               linkedit.fileOffset + linkedit.fileSize <= UInt64(collection.count),
               entry >= boot.address, entry < boot.address + boot.memorySize
         else {
-            throw PatcherError.invalidFormat("the mixed kernelcache layout does not match its load properties")
+            throw PatcherError.invalidFormat(
+                "the mixed kernelcache layout does not match its load properties"
+                    + " (sptm 0x\(String(sptm.fileOffset, radix: 16))+0x\(String(sptm.fileSize, radix: 16))"
+                    + " exec 0x\(String(exec.fileOffset, radix: 16))+0x\(String(exec.fileSize, radix: 16))"
+                    + " boot 0x\(String(boot.fileOffset, radix: 16))+0x\(String(boot.fileSize, radix: 16))"
+                    + " prelink 0x\(String(prelink.fileOffset, radix: 16))"
+                    + " linkedit 0x\(String(linkedit.fileOffset, radix: 16))+0x\(String(linkedit.fileSize, radix: 16))"
+                    + " entry 0x\(String(entry, radix: 16))"
+                    + " boot vm 0x\(String(boot.address, radix: 16))+0x\(String(boot.memorySize, radix: 16))"
+                    + " file \(collection.count))"
+            )
         }
         return blob(values)
     }
