@@ -382,9 +382,15 @@ struct VPhoneFirmwarePatchCommand: ParsableCommand {
         selection.presetIdentifier = resolved.identifier
 
         // The restore image patches merge and reseal the system image, which
-        // needs root; nothing else here does.
+        // needs root; nothing else here does. Naming that set is not enough:
+        // watchos-monolith names it so prepare stages the GPU driver, and
+        // leaves the merge off. The stock image is restored, then the system
+        // is sealed again after the additions.
+        let mergeSelection = resolved.selection
+            .allowing(Set(selection.allowedPatches))
+            .blocking(Set(selection.blockedPatches))
         let mergesRestoreImage = resolved.patchSets.contains { $0.identifier == FirmwareRestoreImagePatchSet.identifier }
-            && !selection.blockedPatches.contains(FirmwareRestoreImagePatchSet.cryptexMerge)
+            && mergeSelection.includes(FirmwareRestoreImagePatchSet.cryptexMerge)
         if restoreImageOnly, !mergesRestoreImage {
             throw ValidationError("\(name) is not set to a preset that customises its system before the restore.")
         }
