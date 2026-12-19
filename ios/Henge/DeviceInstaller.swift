@@ -357,8 +357,10 @@ final class DeviceInstaller: ObservableObject {
             saveInterrupted(record)
         }
 
-        // 2. The boot chain and kernel, patched.
-        if record.stage < 2 {
+        // 2. The boot chain and kernel, patched. A restore that stopped is
+        // continued from the patch step, so a rebuilt app's patcher runs again
+        // on the firmware already prepared.
+        if record.stage < 3 {
             stage = 1
             try await off { try MonolithFirmwareCommands.run(["patch", "-l", library.path, slug]) }
             record.stage = 2

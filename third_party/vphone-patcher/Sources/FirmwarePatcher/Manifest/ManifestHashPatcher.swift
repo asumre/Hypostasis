@@ -141,21 +141,15 @@ public final class ManifestHashPatcher: BufferedPatcher {
         return try handle.read(upToCount: 4) == Data("AEA1".utf8)
     }
 
-    /// The SHA-384 of an AEA archive's decrypted payload, decrypted with
-    /// `/usr/bin/aea` beside the restore tree and hashed in chunks.
+    /// The SHA-384 of an AEA archive's decrypted payload, decrypted in process
+    /// beside the restore tree and hashed in chunks. iOS has no `/usr/bin/aea`.
     private func decryptedDigest(of url: URL, in restoreDir: URL) throws -> Data {
         let work = restoreDir.appending(path: ".manifest-hash-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: work) }
         let plain = work.appending(path: "payload")
         let key = try vphoneRunBlocking { try await VPhoneAEA.symmetricKey(of: url) }
-        let result = try VPhoneProcessRunner.runCapturing(
-            URL(fileURLWithPath: "/usr/bin/aea"),
-            ["decrypt", "-i", url.path, "-o", plain.path, "-key-value", key],
-        )
-        guard result.succeeded else {
-            throw PatcherError.invalidFormat("Unable to decrypt \(url.lastPathComponent): \(result.stderr)")
-        }
+        try VPhoneAEA.writeDecrypted(url, to: plain, key: key)
         if verbose {
             print("  [manifest] hashed the decrypted \(url.lastPathComponent)")
         }

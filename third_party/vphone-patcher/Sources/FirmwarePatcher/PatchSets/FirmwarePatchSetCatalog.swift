@@ -486,8 +486,9 @@ public enum FirmwarePatchSetCatalog {
         ),
     )
 
-    /// MONOLITH: ``watchOSPreset`` without the restore-image part: the stock image is restored, and
+    /// MONOLITH: ``watchOSPreset`` without the restore-image merge: the stock image is restored, and
     /// MonolithRestoredSystem makes those additions afterwards and seals the system again.
+    /// iBSS stays stock, so the BuildManifest digests are rewritten to match the patched iBEC and LLB.
     public static let watchOSMonolithPreset = VPhonePatchPreset(
         identifier: "watchos-monolith",
         title: "Apple Watch (Monolith)",
@@ -497,7 +498,10 @@ public enum FirmwarePatchSetCatalog {
             minimalBootChainPatches
                 .union(watchOSDeviceTreePatches)
                 .union(FirmwareResearchBoardPatchSet.manifest.patches.map(\.identifier))
-                .union([FirmwareRestoreImagePatchSet.gpuDriver]), // prepare stages the driver; Monolith installs it
+                .union([
+                    FirmwareRestoreImagePatchSet.gpuDriver, // prepare stages the driver; Monolith installs it
+                    FirmwareRestoreImagePatchSet.digestRehash,
+                ]),
         ),
     )
 
