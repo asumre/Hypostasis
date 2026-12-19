@@ -93,8 +93,9 @@ void hv_raise_sync(HvCpu *cpu, uint32_t ec, uint32_t iss, uint64_t far, uint64_t
     hv_take_exception(cpu, HV_EXC_SYNC, ec << 26 | 1u << 25 | (iss & 0x1ffffff), far, set_far, pc);
 }
 
-/* XNU's panic path ends in `.long 0xe7ffdeff` (TRAP_DEBUGGER). The guest then
-   sits in DebuggerCall, so the text has to be taken from RAM here. */
+/* A real panic ends in DebuggerCall, which executes `.long 0xe7ffdeff`
+   (TRAP_DEBUGGER) and then returns into the panic loop. The text has to be
+   taken from RAM here, before the machine stops. */
 static void hv_report_kernel_panic(HvCpu *cpu) {
     /* The message may spell the panic differently ("panic(cpu N: ...", "panic: ...",
        "Panic(cpu N: ..."), and the reason text follows the spelling, so try the
@@ -157,6 +158,17 @@ void hv_raise_undef(HvCpu *cpu, uint64_t pc) {
         }
     }
     if (cpu->el == 1 && have && insn == 0xe7ffdeff) {
+        /* DebuggerCall is also how a stackshot enters the debugger. Reason 1
+           is that call: the trap is meant to return, and with no debugger
+           attached the kernel carries on. Reason 3 is panic, which loops, so
+           that trap still stops the machine. */
+        if ((cpu->x[0] & 0xffffffffu) == 1) {
+            if (cpu->m->log)
+                fprintf(stderr, "hengevm: stackshot debugger trap, continuing\n");
+            cpu->pc = pc + 4;
+            cpu->exit_reason = HV_EXIT_BRANCH;
+            return;
+        }
         hv_report_kernel_panic(cpu);
         hv_machine_halt(cpu->m, HV_HALT_PANIC);
     }
