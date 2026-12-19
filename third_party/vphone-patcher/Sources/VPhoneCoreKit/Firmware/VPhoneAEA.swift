@@ -181,6 +181,82 @@ public enum VPhoneAEA {
         }
     }
 
+    /// SHA-384 of the bytes `writeDecrypted` would write. A disk image is hashed
+    /// from the decryption stream, so a multi-gigabyte `.dmg.aea` is never written
+    /// out beside the restore tree. An Apple Archive payload is still unwrapped
+    /// to a temporary file, then hashed.
+    public static func decryptedSHA384(_ input: URL, key: String) throws -> Data {
+        let symmetric = try symmetricKey(from: key)
+        guard let file = ArchiveByteStream.fileStream(
+            path: FilePath(input.path),
+            mode: .readOnly,
+            options: [],
+            permissions: FilePermissions(rawValue: 0o644),
+        ) else { throw Error.decryptFailed("\(input.lastPathComponent) could not be opened") }
+        defer { try? file.close() }
+        guard let context = ArchiveEncryptionContext(from: file) else {
+            throw Error.decryptFailed("\(input.lastPathComponent) is not an encrypted archive")
+        }
+        try context.setSymmetricKey(symmetric)
+        guard let decrypted = ArchiveByteStream.decryptionStream(readingFrom: file, encryptionContext: context) else {
+            throw Error.decryptFailed("\(input.lastPathComponent) could not be decrypted")
+        }
+        defer { try? decrypted.close() }
+
+        let capacity = 1 << 20
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: capacity, alignment: 16)
+        defer { buffer.deallocate() }
+        var prefix = Data()
+        var hasher = SHA384()
+        var archive = false
+        var decided = false
+        while true {
+            let count = try decrypted.read(into: buffer)
+            if count == 0 { break }
+            let chunk = Data(bytes: buffer.baseAddress!, count: count)
+            if !decided {
+                prefix.append(chunk)
+                guard prefix.count >= 4 else { continue }
+                decided = true
+                archive = isArchiveMagic(prefix)
+                if !archive {
+                    hasher.update(data: prefix)
+                    prefix.removeAll(keepingCapacity: false)
+                }
+            } else if !archive {
+                hasher.update(data: chunk)
+            }
+        }
+        if !decided {
+            archive = isArchiveMagic(prefix)
+            if !archive { hasher.update(data: prefix) }
+        }
+        if archive {
+            let plain = FileManager.default.temporaryDirectory
+                .appendingPathComponent("aea-digest-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: plain) }
+            try writeDecrypted(input, to: plain, key: key)
+            return try sha384File(plain)
+        }
+        return Data(hasher.finalize())
+    }
+
+    private static func isArchiveMagic(_ data: Data) -> Bool {
+        data.prefix(4) == Data("AA01".utf8)
+            || data.prefix(4) == Data("YAA1".utf8)
+            || data.prefix(3) == Data("pbz".utf8)
+    }
+
+    private static func sha384File(_ url: URL) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA384()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return Data(hasher.finalize())
+    }
+
     private static func symmetricKey(from text: String) throws -> SymmetricKey {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("base64:") { text.removeFirst("base64:".count) }

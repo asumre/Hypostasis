@@ -111,22 +111,26 @@ public final class ManifestHashPatcher: BufferedPatcher {
                 // Apple's manifests hash the decrypted image of an AEA-wrapped
                 // component, and an 18.x restore verifies the image it wrote
                 // against that digest ("read-back digest verification failed").
-                dict["Digest"] = try decryptedDigest(of: componentURL, in: restoreDir)
+                // The watch OS image is several gigabytes: hash the decryption
+                // stream instead of writing that image out and reading it back.
+                let key = try vphoneRunBlocking { try await VPhoneAEA.symmetricKey(of: componentURL) }
+                dict["Digest"] = try VPhoneAEA.decryptedSHA384(componentURL, key: key)
+                if verbose {
+                    print("  [manifest] hashed the decrypted \(componentURL.lastPathComponent)")
+                }
                 newBuildIdentityManifest[comp] = dict
                 continue
             }
-            // Mapped, not read. This loop hashes every component the build
-            // identity names, and that list includes `OS` — the filesystem
-            // DMG, which is ten gigabytes. Reading it meant holding all of it
-            // while SHA384 walked it; mapping means the kernel pages it in
-            // ahead of the hash and evicts behind it.
-            let componentData = try Data(
-                contentsOf: componentURL,
-                options: .mappedIfSafe,
-            )
-            let finalData = try patchIm4pTypeTag(comp, info["Img4PayloadType"] as? String, componentData)
-            let shaHash = SHA384.hash(data: finalData)
-            dict["Digest"] = Data(shaHash)
+            // A type-tag rewrite needs the IM4P bytes. Every other component is
+            // hashed in chunks: on iPadOS, mapping a file of about a gigabyte
+            // allocates the whole file and fails with "Cannot allocate memory".
+            if Self.rewritesTypeTag(comp) {
+                let componentData = try Data(contentsOf: componentURL)
+                let finalData = try patchIm4pTypeTag(comp, info["Img4PayloadType"] as? String, componentData)
+                dict["Digest"] = Data(SHA384.hash(data: finalData))
+            } else {
+                dict["Digest"] = try Self.sha384File(componentURL)
+            }
             newBuildIdentityManifest[comp] = dict
         }
 
@@ -141,23 +145,30 @@ public final class ManifestHashPatcher: BufferedPatcher {
         return try handle.read(upToCount: 4) == Data("AEA1".utf8)
     }
 
-    /// The SHA-384 of an AEA archive's decrypted payload, decrypted in process
-    /// beside the restore tree and hashed in chunks. iOS has no `/usr/bin/aea`.
-    private func decryptedDigest(of url: URL, in restoreDir: URL) throws -> Data {
-        let work = restoreDir.appending(path: ".manifest-hash-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: work) }
-        let plain = work.appending(path: "payload")
-        let key = try vphoneRunBlocking { try await VPhoneAEA.symmetricKey(of: url) }
-        try VPhoneAEA.writeDecrypted(url, to: plain, key: key)
-        if verbose {
-            print("  [manifest] hashed the decrypted \(url.lastPathComponent)")
-        }
+    static func rewritesTypeTag(_ component: String) -> Bool {
+        [
+            "RestoreKernelCache",
+            "RestoreDeviceTree",
+            "RestoreSEP",
+            "RestoreLogo",
+            "RestoreTrustCache",
+            "RestoreDCP",
+            "Ap,RestoreDCP2",
+            "Ap,RestoreTMU",
+            "Ap,RestoreCIO",
+            "Ap,DCP2",
+            "Ap,RestoreSecureM3Firmware",
+            "Ap,RestoreSecurePageTableMonitor",
+            "Ap,RestoreTrustedExecutionMonitor",
+            "Ap,RestorecL4",
+        ].contains(component)
+    }
 
-        var hasher = SHA384()
-        let handle = try FileHandle(forReadingFrom: plain)
+    static func sha384File(_ url: URL) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        while let chunk = try handle.read(upToCount: 64 << 20), !chunk.isEmpty {
+        var hasher = SHA384()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
             hasher.update(data: chunk)
         }
         return Data(hasher.finalize())
@@ -173,22 +184,7 @@ public final class ManifestHashPatcher: BufferedPatcher {
 }
 
 func patchIm4pTypeTag(_ component: String, _ declaredType: String?, _ data: Data) throws -> Data {
-    guard [
-        "RestoreKernelCache",
-        "RestoreDeviceTree",
-        "RestoreSEP",
-        "RestoreLogo",
-        "RestoreTrustCache",
-        "RestoreDCP",
-        "Ap,RestoreDCP2",
-        "Ap,RestoreTMU",
-        "Ap,RestoreCIO",
-        "Ap,DCP2",
-        "Ap,RestoreSecureM3Firmware",
-        "Ap,RestoreSecurePageTableMonitor",
-        "Ap,RestoreTrustedExecutionMonitor",
-        "Ap,RestorecL4",
-    ].contains(component) else {
+    guard ManifestHashPatcher.rewritesTypeTag(component) else {
         return data
     }
     guard let declaredType else {
