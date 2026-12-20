@@ -109,9 +109,14 @@ public enum IM4PHandler {
     /// `container` with `properties` as its PAYP tail. `container` must not
     /// already carry payload properties.
     static func appendingPayloadProperties(_ properties: Data, to container: Data) throws -> Data {
+        try appendingDERElement(properties, to: container)
+    }
+
+    /// `container` with one more top-level DER element appended.
+    static func appendingDERElement(_ element: Data, to container: Data) throws -> Data {
         var output = container
-        try updateTopLevelDERLength(of: &output, adding: properties.count)
-        output.append(properties)
+        try updateTopLevelDERLength(of: &output, adding: element.count)
+        output.append(element)
         return output
     }
 

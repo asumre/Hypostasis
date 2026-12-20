@@ -6,34 +6,92 @@
 // A mix that keeps the stock kernel's PAYP describes the wrong image, and
 // iBoot rejects it as an invalid kernelcache.
 
+import Compression
 import Foundation
 import Img4tool
 import VPhonePatchKit
 
 enum KernelCachePAYP {
-    /// The IM4P with PAYP rebuilt from `collection`, LZFSE-compressed the way
-    /// Apple and kmutil ship a kernelcache. An image that already matches is
-    /// returned unchanged. iBoot records the loaded size from that container;
+    /// iBoot's LZFSE decoder. The public `COMPRESSION_LZFSE` encoder writes a
+    /// stream the desktop decoder accepts and iBoot rejects, and iBEC then
+    /// reports the kernelcache image as invalid.
+    private static let ibootLZFSE = compression_algorithm(rawValue: 0x891)
+
+    /// The IM4P with PAYP rebuilt from `collection`, compressed with the LZFSE
+    /// variant iBoot decodes. iBoot records the loaded size from that container;
     /// an uncompressed mix can start and still leave SPTM's first free page
     /// inside the kernelcache, and the first `pmap_enter` then fails.
     static func replacing(in im4pData: Data) throws -> Data {
         let im4p = try IM4P(im4pData)
         let collection = try im4p.payload()
         let payp = try encode(collection: collection)
-        let compressed = im4pData.range(of: Data("bvx2".utf8)) != nil
-        if compressed,
-           let start = IM4PHandler.payloadPropertiesStart(in: im4pData),
-           Data(im4pData[start...]) == payp
-        {
-            return im4pData
-        }
-        let rebuilt = try IM4P(
+        let rebuilt = try ibootContainer(
             fourcc: im4p.fourcc,
             description: im4p.description,
             payload: collection,
-            compression: "lzfse",
-        ).data
+        )
         return try IM4PHandler.appendingPayloadProperties(payp, to: rebuilt)
+    }
+
+    /// An IM4P whose payload is the iBoot LZFSE stream, with the compression
+    /// descriptor iBoot reads for the uncompressed size.
+    private static func ibootContainer(fourcc: String, description: String, payload: Data) throws -> Data {
+        let compressed = try encodeIBootLZFSE(payload)
+        let container = try IM4P(
+            fourcc: fourcc,
+            description: description,
+            payload: compressed,
+            compression: nil,
+        ).data
+        return try IM4PHandler.appendingDERElement(compressionDescriptor(payload.count), to: container)
+    }
+
+    private static func encodeIBootLZFSE(_ payload: Data) throws -> Data {
+        guard !payload.isEmpty else {
+            throw PatcherError.invalidFormat("the mixed kernelcache is empty")
+        }
+        let capacity = max(payload.count + payload.count / 8 + 4096, 65536)
+        var compressed = Data(count: capacity)
+        let written = compressed.withUnsafeMutableBytes { destination -> Int in
+            payload.withUnsafeBytes { source in
+                compression_encode_buffer(
+                    destination.bindMemory(to: UInt8.self).baseAddress!,
+                    capacity,
+                    source.bindMemory(to: UInt8.self).baseAddress!,
+                    payload.count,
+                    nil,
+                    ibootLZFSE,
+                )
+            }
+        }
+        guard written > 0 else {
+            throw PatcherError.invalidFormat("the mixed kernelcache could not be compressed for iBoot")
+        }
+        compressed.count = written
+
+        var decoded = Data(count: payload.count)
+        let decodedCount = decoded.withUnsafeMutableBytes { destination -> Int in
+            compressed.withUnsafeBytes { source in
+                compression_decode_buffer(
+                    destination.bindMemory(to: UInt8.self).baseAddress!,
+                    payload.count,
+                    source.bindMemory(to: UInt8.self).baseAddress!,
+                    compressed.count,
+                    nil,
+                    ibootLZFSE,
+                )
+            }
+        }
+        guard decodedCount == payload.count, decoded == payload else {
+            throw PatcherError.invalidFormat("the mixed kernelcache did not round-trip through iBoot LZFSE")
+        }
+        return compressed
+    }
+
+    /// `SEQUENCE { INTEGER 1, INTEGER uncompressedSize }`, algorithm 1 being LZFSE.
+    private static func compressionDescriptor(_ uncompressedSize: Int) -> Data {
+        let fields = integer(1) + integer(UInt64(uncompressedSize))
+        return Data([0x30] + length(fields.count) + fields)
     }
 
     /// PAYP for `collection`, in the layout Apple writes for a fileset kernelcache.
