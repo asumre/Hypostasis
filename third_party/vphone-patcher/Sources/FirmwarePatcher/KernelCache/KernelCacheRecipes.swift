@@ -74,15 +74,39 @@ public struct KernelCacheBase: Decodable, Sendable {
         sources ?? [Self.baseSource] + (donor.map { [$0] } ?? [])
     }
 
-    /// `kextOverrides` as indices into `kextSources`.
+    /// Recipe overrides, plus the watch kexts that have to come from the
+    /// research kernel. Watch corecrypto, AMFI and AppleImage4 call into the
+    /// PPL of the kernel they were built for; the watch builds leave the
+    /// kernel's crypto table unset, and `SHA1Init` faults while the platform
+    /// UUID is built. The fetched watch recipe still takes those three from
+    /// the watch donor, so the mix pins them here.
+    func effectiveOverrides() -> [String: String] {
+        var overrides = kextOverrides ?? [:]
+        if guest == "watch" {
+            for id in Self.watchKernelKexts where overrides[id] == nil {
+                overrides[id] = Self.baseSource
+            }
+        }
+        return overrides
+    }
+
+    /// `effectiveOverrides` as indices into `kextSources`.
     func pinnedSources() throws -> [String: Int] {
-        try (kextOverrides ?? [:]).mapValues { source in
+        try effectiveOverrides().mapValues { source in
             guard let index = kextSources.firstIndex(of: source) else {
                 throw PatcherError.invalidFormat("\(id): kextOverrides names \(source), which is not among its sources")
             }
             return index
         }
     }
+
+    /// Watch kexts whose calls fit the research kernel only when the mix
+    /// takes the research board's own build.
+    static let watchKernelKexts = [
+        "com.apple.driver.AppleMobileFileIntegrity",
+        "com.apple.kec.corecrypto",
+        "com.apple.security.AppleImage4",
+    ]
 
     /// The donor ids among `kextSources`.
     public var donors: [String] {
