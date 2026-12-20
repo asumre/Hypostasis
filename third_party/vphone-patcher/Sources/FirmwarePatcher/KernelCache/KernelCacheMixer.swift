@@ -50,7 +50,7 @@ public final class KernelCacheMixer {
     }
 
     /// Bump when the steps change, so cached mixes are rebuilt.
-    static let revision = 22
+    static let revision = 23
 
     /// Legacy source-compatibility constant. Native extraction does not read it.
     public static let ipswEnvironmentVariable = "VPHONE_IPSW"
@@ -457,6 +457,9 @@ public final class KernelCacheMixer {
             let json = directory.appending(path: "symbols.json")
             try VPhoneArchiveWriter.decompress(symbols, to: json)
             known = try KDKLinkSymbols.loadKnown(Data(contentsOf: json))
+            known = try KDKLinkSymbols.namingMissingAMFIEntitlement(
+                known, kernelcache: Data(contentsOf: kernelcache, options: .mappedIfSafe)
+            )
             try fm.removeItem(at: json)
         }
         do {

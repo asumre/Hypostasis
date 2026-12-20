@@ -29,6 +29,36 @@ struct KDKLinkSymbols {
         }
         return result
     }
+
+    /// The watchOS 26.4 map names `AMFIEntitlementPresent(proc)` and leaves the
+    /// next function, `AMFIEntitlementPresent(ucred)`, unnamed. Sandbox calls
+    /// that function, so extraction imports it as
+    /// `_kc.com.apple.driver.AppleMobileFileIntegrity.TEXT_EXEC.text.f261`.
+    /// The research AMFI kept in the mix exports the real name, and the link
+    /// cannot resolve the watch index. The function right after the named
+    /// `proc` overload is the `ucred` overload when its prologue matches.
+    static func namingMissingAMFIEntitlement(
+        _ known: [UInt64: [String]], kernelcache: Data
+    ) throws -> [UInt64: [String]] {
+        let presentProc = "__ZN24AppleMobileFileIntegrity22AMFIEntitlementPresentEP4procPKcPb"
+        let presentUcred = "__ZN24AppleMobileFileIntegrity22AMFIEntitlementPresentEP5ucredPKcPb"
+        if known.values.contains(where: { $0.contains(presentUcred) }) { return known }
+        guard let procAddress = known.first(where: { $0.value.contains(presentProc) })?.key else { return known }
+        let collection = try KDKKernelCollection(kernelcache)
+        guard collection.entries.contains(where: { $0.identifier == "com.apple.driver.AppleMobileFileIntegrity" }) else { return known }
+        let image = try collection.image("com.apple.driver.AppleMobileFileIntegrity")
+        let starts = try image.functions(in: collection).map(\.start)
+        guard let index = starts.firstIndex(of: procAddress), index + 1 < starts.count else { return known }
+        let candidate = starts[index + 1]
+        let prologue: [UInt8] = [
+            0x7F, 0x23, 0x03, 0xD5, 0xF4, 0x4F, 0xBE, 0xA9,
+            0xFD, 0x7B, 0x01, 0xA9, 0xFD, 0x43, 0x00, 0x91,
+        ]
+        guard try collection.read(prologue.count, at: candidate) == prologue else { return known }
+        var corrected = known
+        corrected[candidate, default: []].append(presentUcred)
+        return corrected
+    }
 }
 
 extension KDKKernelCollection {
