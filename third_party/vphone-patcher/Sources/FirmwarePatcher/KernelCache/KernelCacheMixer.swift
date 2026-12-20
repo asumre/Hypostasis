@@ -50,7 +50,7 @@ public final class KernelCacheMixer {
     }
 
     /// Bump when the steps change, so cached mixes are rebuilt.
-    static let revision = 19
+    static let revision = 21
 
     /// Legacy source-compatibility constant. Native extraction does not read it.
     public static let ipswEnvironmentVariable = "VPHONE_IPSW"
@@ -196,9 +196,19 @@ public final class KernelCacheMixer {
         let decompressed = work.appending(path: "\(base.kernel.file).decompressed")
         try payload.write(to: decompressed)
         log("  [kc] extracting the base kernelcache with its symbol map")
+        let references = try donors.compactMap { donor -> (kernelcache: Data, symbols: [UInt64: [String]])? in
+            guard let symbols = donor.symbolsURL else { return nil }
+            let json = work.appending(path: "\(donor.id).symbols.json")
+            try VPhoneArchiveWriter.decompress(symbols, to: json)
+            defer { try? fm.removeItem(at: json) }
+            return (
+                kernelcache: try Self.payload(of: donorKernelcache(donor, in: work, restoreTree: input.restoreTree)),
+                symbols: try KDKLinkSymbols.loadKnown(Data(contentsOf: json))
+            )
+        }
         let baseKDK = try extract(
             kernelcache: decompressed, symbols: base.symbolsURL, kdk: base.kernel.kdk,
-            into: work.appending(path: "base"),
+            into: work.appending(path: "base"), references: references,
         )
 
         let identifiers = try base.kextIdentifiers()
@@ -444,7 +454,10 @@ public final class KernelCacheMixer {
 
     /// Extract natively. A kernelcache whose kexts carry no DTPlatformBuild
     /// gives KDK_<version>_.kdk; the recipe supplies the build.
-    func extract(kernelcache: URL, symbols: URL?, kdk: String, into directory: URL) throws -> URL {
+    func extract(
+        kernelcache: URL, symbols: URL?, kdk: String, into directory: URL,
+        references: [(kernelcache: Data, symbols: [UInt64: [String]])] = [],
+    ) throws -> URL {
         let fm = FileManager.default
         try? fm.removeItem(at: directory)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -455,6 +468,9 @@ public final class KernelCacheMixer {
             let json = directory.appending(path: "symbols.json")
             try VPhoneArchiveWriter.decompress(symbols, to: json)
             known = try KDKLinkSymbols.loadKnown(Data(contentsOf: json))
+            known = try KDKLinkSymbols.correctingResearchKernelSymbols(
+                known, kernelcache: Data(contentsOf: kernelcache, options: .mappedIfSafe), references: references
+            )
             try fm.removeItem(at: json)
         }
         do {

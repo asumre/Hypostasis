@@ -29,6 +29,320 @@ struct KDKLinkSymbols {
         }
         return result
     }
+
+    /// The 26.4 research kernel (`4AC4DD89-CA85-3468-A19C-F93898BCD4E3`) ships
+    /// with a symbol map whose addresses sit below the real kernel and kext
+    /// symbols. Donor kexts import those names, so an uncorrected map binds
+    /// `_register_crypto_functions` to the wrong function, corecrypto never
+    /// publishes its digest table, and `SHA1Init` faults while the platform
+    /// UUID is built. `__TEXT` strings and `__BOOTDATA` in the same map are
+    /// already correct.
+    static func correctingResearchKernelSymbols(
+        _ known: [UInt64: [String]], kernelcache: Data,
+        references: [(kernelcache: Data, symbols: [UInt64: [String]])] = []
+    ) throws -> [UInt64: [String]] {
+        let collection = try KDKKernelCollection(kernelcache)
+        let kernel = try collection.image("com.apple.kernel")
+        guard let uuid = kernel.command(KDKMachO.lcUUID), uuid.bytes.count >= 24 else { return known }
+        let id = KDKExtraction.uuidString(Array(uuid.bytes[8 ..< 24])).uppercased()
+        guard id == "4AC4DD89-CA85-3468-A19C-F93898BCD4E3" else { return known }
+
+        var corrected = known
+        corrected = shifted(corrected, by: 0x5C000, into: kernel.segments.filter {
+            ["__TEXT_EXEC", "__KLD", "__LAST", "__TEXT_BOOT_EXEC", "__DATA"].contains($0.name) && $0.memorySize > 0
+        })
+        corrected = shifted(corrected, by: 0x8010, into: kernel.segments.filter {
+            $0.name == "__DATA_CONST" && $0.memorySize > 0
+        })
+        for reference in references {
+            corrected = try correctingKextSymbols(corrected, research: collection, donor: reference.kernelcache, donorSymbols: reference.symbols)
+        }
+        return corrected
+    }
+
+    private static func shifted(
+        _ known: [UInt64: [String]], by shift: UInt64, into segments: [KDKMachO.Segment]
+    ) -> [UInt64: [String]] {
+        var corrected: [UInt64: [String]] = [:]
+        for (address, names) in known {
+            let moved = address &+ shift
+            let destination = segments.contains { $0.contains(moved) } ? moved : address
+            corrected[destination, default: []].append(contentsOf: names)
+        }
+        return corrected
+    }
+
+    /// Research kexts kept in the mix export names at the addresses the donor
+    /// build uses for the same functions. The shift is the one most unique
+    /// instruction signatures agree on, then applied to every donor name in
+    /// that segment. A single unique match can land on a different function
+    /// with the same masked bytes.
+    private static func correctingKextSymbols(
+        _ known: [UInt64: [String]], research: KDKKernelCollection, donor payload: Data,
+        donorSymbols: [UInt64: [String]]
+    ) throws -> [UInt64: [String]] {
+        let donor = try KDKKernelCollection(payload)
+        let ranges = try segmentRanges(donor)
+        var owner: [String: (String, String)] = [:]
+        var donorAddress: [String: UInt64] = [:]
+        for (address, names) in donorSymbols {
+            guard let place = ranges.first(where: { $0.start <= address && address < $0.end && $0.id != "com.apple.kernel" }) else { continue }
+            for name in names where owner[name] == nil {
+                owner[name] = (place.id, place.segment)
+                donorAddress[name] = address
+            }
+        }
+        var namesAt: [String: [String: [String]]] = [:]
+        for (name, place) in owner {
+            namesAt[place.0, default: [:]][place.1, default: []].append(name)
+        }
+        var corrected = known
+        var addressOf: [String: UInt64] = [:]
+        for (address, names) in known {
+            for name in names { addressOf[name] = address }
+        }
+        var moved = Set<String>()
+        let researchIDs = Set(research.entries.map(\.identifier))
+        for (identifier, segments) in namesAt where researchIDs.contains(identifier) {
+            let image = try research.image(identifier)
+            if let names = segments["__TEXT_EXEC"], let segment = image.segments.first(where: { $0.name == "__TEXT_EXEC" && $0.fileSize >= 32 }),
+               let shift = textShift(names: names, research: research, segment: segment, donor: donor, donorAddress: donorAddress, addressOf: addressOf)
+            {
+                let pending = names.filter { !moved.contains($0) }
+                corrected = apply(shift, names: pending, addressOf: &addressOf, known: corrected)
+                moved.formUnion(pending)
+            }
+            if let names = segments["__TEXT"], let segment = image.segments.first(where: { $0.name == "__TEXT" && $0.fileSize >= 16 }),
+               let shift = constantShift(names: names, research: research, segment: segment, donor: donor, donorAddress: donorAddress, addressOf: addressOf)
+            {
+                let pending = names.filter { !moved.contains($0) }
+                corrected = apply(shift, names: pending, addressOf: &addressOf, known: corrected)
+                moved.formUnion(pending)
+            }
+            for segmentName in ["__DATA_CONST", "__DATA"] {
+                guard let names = segments[segmentName], let segment = image.segments.first(where: { $0.name == segmentName && $0.memorySize > 0 }),
+                      let shift = dataShift(
+                        identifier: identifier, segment: segment, research: research, donor: donor,
+                        donorAddress: donorAddress, addressOf: addressOf, owner: owner
+                      )
+                else { continue }
+                let pending = names.filter { !moved.contains($0) }
+                corrected = apply(shift, names: pending, addressOf: &addressOf, known: corrected)
+                moved.formUnion(pending)
+            }
+        }
+        return corrected
+    }
+
+    private struct SegmentRange {
+        var start: UInt64
+        var end: UInt64
+        var id: String
+        var segment: String
+    }
+
+    private static func segmentRanges(_ collection: KDKKernelCollection) throws -> [SegmentRange] {
+        var ranges: [SegmentRange] = []
+        for entry in collection.entries {
+            let image = try collection.image(entry.identifier)
+            for segment in image.segments where segment.memorySize > 0 {
+                ranges.append(.init(start: segment.address, end: segment.address &+ segment.memorySize, id: entry.identifier, segment: segment.name))
+            }
+        }
+        return ranges
+    }
+
+    private static func apply(
+        _ shift: UInt64, names: [String], addressOf: inout [String: UInt64], known: [UInt64: [String]]
+    ) -> [UInt64: [String]] {
+        var moving = Set(names)
+        var corrected: [UInt64: [String]] = [:]
+        for (address, present) in known {
+            let stay = present.filter { !moving.contains($0) }
+            let move = present.filter { moving.contains($0) }
+            if !stay.isEmpty { corrected[address, default: []].append(contentsOf: stay) }
+            if !move.isEmpty {
+                let destination = address &+ shift
+                corrected[destination, default: []].append(contentsOf: move)
+                for name in move { addressOf[name] = destination }
+            }
+        }
+        return corrected
+    }
+
+    private static func textShift(
+        names: [String], research: KDKKernelCollection, segment: KDKMachO.Segment,
+        donor: KDKKernelCollection, donorAddress: [String: UInt64], addressOf: [String: UInt64]
+    ) -> UInt64? {
+        guard let raw = try? research.read(Int(segment.fileSize), at: segment.address), raw.count >= 32 else { return nil }
+        let bytes = mask(raw)
+        var hitsAt: [[UInt8]: [Int]] = [:]
+        var offset = 0
+        while offset + 32 <= bytes.count {
+            let key = Array(bytes[offset ..< offset + 32])
+            if var hits = hitsAt[key] {
+                if hits.count < 2 {
+                    hits.append(offset)
+                    hitsAt[key] = hits
+                }
+            } else {
+                hitsAt[key] = [offset]
+            }
+            offset += 4
+        }
+        var counts: [UInt64: Int] = [:]
+        for name in names {
+            guard let donorAt = donorAddress[name], let mapAt = addressOf[name],
+                  let signature = try? donor.read(32, at: donorAt), signature.count == 32,
+                  let hits = hitsAt[mask(signature)], hits.count == 1
+            else { continue }
+            let shift = (segment.address + UInt64(hits[0])) &- mapAt
+            counts[shift, default: 0] += 1
+        }
+        return agreedShift(counts)
+    }
+
+    private static func constantShift(
+        names: [String], research: KDKKernelCollection, segment: KDKMachO.Segment,
+        donor: KDKKernelCollection, donorAddress: [String: UInt64], addressOf: [String: UInt64]
+    ) -> UInt64? {
+        guard let bytes = try? research.read(Int(segment.fileSize), at: segment.address), bytes.count >= 16 else { return nil }
+        var hitsAt: [[UInt8]: [Int]] = [:]
+        var offset = 0
+        while offset + 16 <= bytes.count {
+            let key = Array(bytes[offset ..< offset + 16])
+            if var hits = hitsAt[key] {
+                if hits.count < 2 {
+                    hits.append(offset)
+                    hitsAt[key] = hits
+                }
+            } else {
+                hitsAt[key] = [offset]
+            }
+            offset += 1
+        }
+        var counts: [UInt64: Int] = [:]
+        for name in names {
+            guard let donorAt = donorAddress[name], let mapAt = addressOf[name],
+                  let signature = try? donor.read(16, at: donorAt), signature.count == 16, signature.contains(where: { $0 != 0 }),
+                  let hits = hitsAt[signature], hits.count == 1
+            else { continue }
+            let shift = (segment.address + UInt64(hits[0])) &- mapAt
+            counts[shift, default: 0] += 1
+        }
+        return agreedShift(counts)
+    }
+
+    /// One unique match is enough only when every unique match names the same
+    /// shift. Otherwise the shift has to be the strict majority.
+    private static func agreedShift(_ counts: [UInt64: Int]) -> UInt64? {
+        let ranked = counts.sorted { $0.value > $1.value }
+        guard let best = ranked.first else { return nil }
+        if ranked.count == 1 { return best.key }
+        guard best.value >= 2, best.value > ranked[1].value else { return nil }
+        return best.key
+    }
+
+    private static func dataShift(
+        identifier: String, segment: KDKMachO.Segment, research: KDKKernelCollection, donor: KDKKernelCollection,
+        donorAddress: [String: UInt64], addressOf: [String: UInt64], owner: [String: (String, String)]
+    ) -> UInt64? {
+        guard let donorImage = try? donor.image(identifier),
+              let donorSegment = donorImage.segments.first(where: { $0.name == segment.name && $0.memorySize > 0 })
+        else { return nil }
+        let constructors = owner.compactMap { name, place -> String? in
+            place.0 == identifier && place.1 == "__TEXT_EXEC" && name.contains("MetaClass") ? name : nil
+        }.sorted()
+        for name in constructors {
+            guard let researchFn = addressOf[name], let donorFn = donorAddress[name] else { continue }
+            let researchTarget: UInt64?
+            let donorTarget: UInt64?
+            if segment.name == "__DATA" {
+                researchTarget = materialized(in: research, at: researchFn, segment: segment)
+                donorTarget = materialized(in: donor, at: donorFn, segment: donorSegment)
+            } else {
+                researchTarget = vtable(in: research, at: researchFn, segment: segment)
+                donorTarget = vtable(in: donor, at: donorFn, segment: donorSegment)
+            }
+            guard let researchTarget, let donorTarget else { continue }
+            let symbol = owner.first { $0.value.0 == identifier && donorAddress[$0.key] == donorTarget }?.key
+                ?? owner.first { $0.value.0 == identifier && donorAddress[$0.key] == donorTarget &- 0x10 }?.key
+            guard let symbol, let mapAt = addressOf[symbol], researchTarget >= mapAt else { continue }
+            if segment.contains(researchTarget) { return researchTarget &- mapAt }
+        }
+        return nil
+    }
+
+    /// The first address a function materializes inside `segment`.
+    private static func materialized(in collection: KDKKernelCollection, at function: UInt64, segment: KDKMachO.Segment) -> UInt64? {
+        var registers: [UInt32: UInt64] = [:]
+        for index in 0 ..< 40 {
+            let pc = function + UInt64(index * 4)
+            guard let raw = try? collection.read(4, at: pc), raw.count == 4 else { return nil }
+            let insn = UInt32(raw[0]) | UInt32(raw[1]) << 8 | UInt32(raw[2]) << 16 | UInt32(raw[3]) << 24
+            let rd = insn & 31
+            let rn = (insn >> 5) & 31
+            if insn & 0x9F00_0000 == 0x9000_0000 {
+                let immlo = (insn >> 29) & 3
+                let immhi = (insn >> 5) & 0x7FFFF
+                var imm = Int64((immhi << 2) | immlo)
+                if imm & (1 << 20) != 0 { imm -= 1 << 21 }
+                registers[rd] = (pc & ~0xFFF) &+ UInt64(bitPattern: imm << 12)
+            } else if insn & 0xFFC0_0000 == 0x9100_0000, let current = registers[rn] {
+                let next = current &+ UInt64((insn >> 10) & 0xFFF)
+                registers[rd] = next
+                if segment.contains(next) { return next }
+            }
+        }
+        return nil
+    }
+
+    /// The IOKit constructor materializes a vtable with `adrp`, `add`, `add #0x10`
+    /// on one register.
+    private static func vtable(in collection: KDKKernelCollection, at function: UInt64, segment: KDKMachO.Segment) -> UInt64? {
+        var registers: [UInt32: UInt64] = [:]
+        for index in 0 ..< 24 {
+            let pc = function + UInt64(index * 4)
+            guard let raw = try? collection.read(4, at: pc), raw.count == 4 else { return nil }
+            let insn = UInt32(raw[0]) | UInt32(raw[1]) << 8 | UInt32(raw[2]) << 16 | UInt32(raw[3]) << 24
+            let rd = insn & 31
+            let rn = (insn >> 5) & 31
+            if insn & 0x9F00_0000 == 0x9000_0000 {
+                let immlo = (insn >> 29) & 3
+                let immhi = (insn >> 5) & 0x7FFFF
+                var imm = Int64((immhi << 2) | immlo)
+                if imm & (1 << 20) != 0 { imm -= 1 << 21 }
+                registers[rd] = (pc & ~0xFFF) &+ UInt64(bitPattern: imm << 12)
+            } else if insn & 0xFFC0_0000 == 0x9100_0000, rd == rn, let current = registers[rn] {
+                let imm = UInt64((insn >> 10) & 0xFFF)
+                let next = current &+ imm
+                registers[rd] = next
+                if imm == 0x10, segment.contains(next) { return next }
+            }
+        }
+        return nil
+    }
+
+    private static func mask(_ bytes: [UInt8]) -> [UInt8] {
+        var masked = bytes
+        var offset = 0
+        while offset + 4 <= masked.count {
+            var insn = UInt32(masked[offset]) | UInt32(masked[offset + 1]) << 8 | UInt32(masked[offset + 2]) << 16 | UInt32(masked[offset + 3]) << 24
+            if insn & 0x9F00_0000 == 0x9000_0000 || insn & 0x9F00_0000 == 0x1000_0000 {
+                insn &= 0x9F00_001F
+            } else if insn & 0x7C00_0000 == 0x1400_0000 {
+                insn &= 0xFC00_0000
+            } else if insn & 0xFF00_0010 == 0x5400_0000 {
+                insn &= 0xFF00_001F
+            }
+            masked[offset] = UInt8(insn & 0xFF)
+            masked[offset + 1] = UInt8((insn >> 8) & 0xFF)
+            masked[offset + 2] = UInt8((insn >> 16) & 0xFF)
+            masked[offset + 3] = UInt8((insn >> 24) & 0xFF)
+            offset += 4
+        }
+        return masked
+    }
 }
 
 extension KDKKernelCollection {
