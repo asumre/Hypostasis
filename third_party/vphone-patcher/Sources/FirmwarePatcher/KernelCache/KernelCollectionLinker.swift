@@ -982,12 +982,45 @@ enum KernelCollectionLinker {
 
     static func segment(name: String, address: UInt64, size: UInt64, file: UInt64, prot: UInt32, original: KDKKernelCollection?) -> KDKMachO.Segment {
         let source = original?.segments.first { $0.name == name }
+        // Fileset boot reads the collection header. KLD looks up
+        // __PRELINK_INFO,__info there and loads the section size with no null
+        // check, so a segment written with no sections panics as soon as
+        // startup extensions are read. Stock collections name __text and __info.
+        let sections = collectionSections(name: name, address: address, size: size, file: file, source: source)
         return KDKMachO.Segment(
-            command: KDKMachO.lcSegment64, commandSize: UInt32(KDKMachO.segmentCommandSize),
+            command: KDKMachO.lcSegment64,
+            commandSize: UInt32(KDKMachO.segmentCommandSize + sections.count * KDKMachO.sectionSize),
             name: name, address: address, memorySize: size, fileOffset: file, fileSize: size,
             maxProtection: source?.maxProtection ?? prot, initialProtection: source?.initialProtection ?? prot,
-            sectionCount: 0, flags: 0, sections: [],
+            sectionCount: UInt32(sections.count), flags: source?.flags ?? 0, sections: sections,
         )
+    }
+
+    /// The two sections a stock collection header carries. Every other
+    /// collection segment is sectionless.
+    static func collectionSections(
+        name: String, address: UInt64, size: UInt64, file: UInt64, source: KDKMachO.Segment?,
+    ) -> [KDKMachO.Section] {
+        let sectionName: String
+        let flags: UInt32
+        switch name {
+        case "__PRELINK_TEXT":
+            sectionName = "__text"
+            flags = 0x8000_0400
+        case "__PRELINK_INFO":
+            sectionName = "__info"
+            flags = 0
+        default:
+            return []
+        }
+        let template = source?.sections.first { $0.name == sectionName }
+        return [KDKMachO.Section(
+            name: sectionName, segmentName: name, address: address, size: size,
+            offset: UInt32(file), align: template?.align ?? 0,
+            relocationOffset: 0, relocationCount: 0,
+            flags: template?.flags ?? flags,
+            reserved1: 0, reserved2: 0, reserved3: 0,
+        )]
     }
 
     static func collectionHeader(
@@ -1209,6 +1242,17 @@ enum KernelCollectionLinker {
         let textExec = try collectionSegment("__TEXT_EXEC")
         let dataConst = try collectionSegment("__DATA_CONST")
         let data = try collectionSegment("__DATA")
+        let collectionPrelinkText = try collectionSegment("__PRELINK_TEXT")
+        let collectionPrelinkInfo = try collectionSegment("__PRELINK_INFO")
+        guard collectionPrelinkText.sections.contains(where: { $0.name == "__text" && $0.size > 0 }) else {
+            throw PatcherError.invalidFormat("the mixed kernelcache __PRELINK_TEXT has no __text section")
+        }
+        guard let infoSection = collectionPrelinkInfo.sections.first(where: { $0.name == "__info" }),
+              infoSection.size > 0,
+              infoSection.address == collectionPrelinkInfo.address
+        else {
+            throw PatcherError.invalidFormat("the mixed kernelcache __PRELINK_INFO has no __info section")
+        }
         guard last.address >= textExec.address, last.address + last.memorySize <= textExec.address + textExec.memorySize else {
             throw PatcherError.invalidFormat("the mixed kernel __LAST is outside the collection __TEXT_EXEC")
         }
