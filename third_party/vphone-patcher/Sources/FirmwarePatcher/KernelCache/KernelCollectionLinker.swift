@@ -893,8 +893,16 @@ enum KernelCollectionLinker {
 
     static func pageOffsetScale(_ word: UInt32) -> UInt32? {
         // ADD/SUB immediate and unsigned LDR/STR, the forms retargetPageOffset accepts.
+        // A 128-bit load or store uses size 0 and scales its immediate by 16.
+        // Treating that immediate as a byte offset aims the ADRP at the wrong
+        // address, and pmap_bootstrap then loads kernel_pmap bounds from the
+        // wrong place.
         if word & 0x7F00_0000 == 0x1100_0000 || word & 0x7F00_0000 == 0x5100_0000 { return (word >> 22) & 1 == 1 ? 4096 : 1 }
-        if word & 0x3B00_0000 == 0x3900_0000 { return 1 << ((word >> 30) & 3) }
+        if word & 0x3B00_0000 == 0x3900_0000 {
+            let size = (word >> 30) & 3
+            if size == 0, word & 0x0480_0000 == 0x0480_0000 { return 16 }
+            return 1 << size
+        }
         return nil
     }
 
