@@ -103,19 +103,39 @@ enum KernelCollectionLinker {
                 throw PatcherError.fileNotFound("\(identifier) in the staged kernelcache volume")
             }
             let executable = bundle.plist["CFBundleExecutable"] as? String ?? ""
+            // KPI interfaces are prelink-only. A stock collection has no fileset
+            // entry for them, and the kernel skips their executable path because
+            // OSKernelResource marks them as interfaces.
+            if isKernelResource(bundle.plist, identifier: identifier) {
+                images.append(codelessImage(identifier: identifier, path: bundle.path, info: bundle.plist))
+                continue
+            }
             let infoDir = (bundle.infoPath as NSString).deletingLastPathComponent
             let candidates = executable.isEmpty ? [] : ["\(infoDir)/MacOS/\(executable)", "\(infoDir)/\(executable)"]
             if let relative = candidates.first(where: { FileManager.default.fileExists(atPath: extensions.appending(path: $0).path) }) {
                 images.append(try load(extensions.appending(path: relative), identifier: identifier, path: bundle.path, info: bundle.plist))
+            } else if !executable.isEmpty {
+                throw PatcherError.fileNotFound("\(identifier) executable \(executable)")
             } else {
-                images.append(Image(
-                    identifier: identifier, path: bundle.path, info: bundle.plist, bytes: [],
-                    header: KDKMachO.Header(magic: 0, cpuType: 0, cpuSubtype: 0, fileType: 0, commandCount: 0, commandsSize: 0, flags: 0, reserved: 0),
-                    commands: [], symbols: [], binds: [:], rebases: [:], codeless: true,
-                ))
+                images.append(codelessImage(identifier: identifier, path: bundle.path, info: bundle.plist))
             }
         }
         return images
+    }
+
+    static func isKernelResource(_ info: [String: Any], identifier: String) -> Bool {
+        if identifier.hasPrefix("com.apple.kpi.") { return true }
+        if let flag = info["OSKernelResource"] as? Bool { return flag }
+        if let number = info["OSKernelResource"] as? NSNumber { return number.boolValue }
+        return false
+    }
+
+    static func codelessImage(identifier: String, path: String, info: [String: Any]) -> Image {
+        Image(
+            identifier: identifier, path: path, info: info, bytes: [],
+            header: KDKMachO.Header(magic: 0, cpuType: 0, cpuSubtype: 0, fileType: 0, commandCount: 0, commandsSize: 0, flags: 0, reserved: 0),
+            commands: [], symbols: [], binds: [:], rebases: [:], codeless: true,
+        )
     }
 
     static func load(_ url: URL, identifier: String, path: String, info: [String: Any]) throws -> Image {
@@ -1101,22 +1121,35 @@ enum KernelCollectionLinker {
         if !item.image.path.isEmpty {
             info["_PrelinkBundlePath"] = "/System/Library/Extensions/\(item.image.path)"
         }
-        if let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty {
-            info["_PrelinkExecutableRelativePath"] = executable
-        }
+        let executable = info["CFBundleExecutable"] as? String ?? ""
+        let resource = isKernelResource(info, identifier: item.image.identifier)
         let kmod = item.image.symbols.first { $0.name == "_kmod_info" && $0.isDefinedInSection && $0.value != 0 }
         let text = item.segments.first(where: { $0.name == "__TEXT" })
-        // KPI interfaces and bundles with no executable have no kmod_info.
-        // A real kext that lost the symbol must not be published as codeless.
-        if item.image.codeless || text == nil || item.image.identifier.hasPrefix("com.apple.kpi.") {
+        // Codeless kexts and KPI interfaces use the sentinel load address and
+        // have no kmod_info. The kernel still calls setVMAttributes for them.
+        // An interface returns before it reads kmod_info. Any other kext that
+        // declares an executable reaches that read with a null pointer and panics.
+        if resource || item.image.codeless || text == nil {
+            if !resource, !executable.isEmpty {
+                throw PatcherError.invalidFormat("\(item.image.identifier) declares an executable and has no placed image")
+            }
+            if resource {
+                info["OSKernelResource"] = true
+            }
             info["_PrelinkExecutableLoadAddr"] = codelessLoadAddress
+            info["_PrelinkExecutableSourceAddr"] = codelessLoadAddress
             return info
+        }
+        if !executable.isEmpty {
+            info["_PrelinkExecutableRelativePath"] = executable
         }
         guard let kmod, let text else {
             throw PatcherError.invalidFormat("\(item.image.identifier) has no _kmod_info")
         }
         info["_PrelinkExecutableLoadAddr"] = text.address
-        info["_PrelinkExecutableSize"] = item.segments.reduce(UInt64(0)) { $0 + $1.memorySize }
+        // Stock prelink size is the kext __TEXT vmsize, the span that starts at
+        // the load address. The other segments are mapped by their own vmaddrs.
+        info["_PrelinkExecutableSize"] = text.memorySize
         info["_PrelinkExecutableSourceAddr"] = text.address
         if let address = remap(kmod.value, in: item) {
             info["_PrelinkKmodInfo"] = address
@@ -1303,7 +1336,16 @@ enum KernelCollectionLinker {
         for info in try image.prelinkInfo() {
             guard let identifier = info["CFBundleIdentifier"] as? String else { continue }
             let load = (info["_PrelinkExecutableLoadAddr"] as? NSNumber)?.uint64Value
-            if load == nil || load == codelessLoadAddress { continue }
+            if load == nil || load == codelessLoadAddress {
+                let executable = info["CFBundleExecutable"] as? String ?? ""
+                if !executable.isEmpty, !isKernelResource(info, identifier: identifier) {
+                    throw PatcherError.invalidFormat("\(identifier) declares an executable and has no kmod_info")
+                }
+                if image.entries.contains(where: { $0.identifier == identifier }) {
+                    throw PatcherError.invalidFormat("\(identifier) is a sentinel kext with a fileset entry")
+                }
+                continue
+            }
             guard let kmod = (info["_PrelinkKmodInfo"] as? NSNumber)?.uint64Value, kmod != 0 else {
                 throw PatcherError.invalidFormat("\(identifier) has no _PrelinkKmodInfo")
             }
