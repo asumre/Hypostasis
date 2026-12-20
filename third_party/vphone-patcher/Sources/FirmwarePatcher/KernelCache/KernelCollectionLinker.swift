@@ -39,7 +39,7 @@ enum KernelCollectionLinker {
         var placed = try place(images, layout: layout, base: base, original: payload)
         var prelink: [[String: Any]] = []
         for item in placed where item.image.identifier != "com.apple.kernel" {
-            prelink.append(prelinkInfo(item))
+            prelink.append(try prelinkInfo(item, placedKmod: false))
         }
         // The prelink blob names the tail addresses, and those addresses depend
         // on the blob's size. Reserve a page past the first estimate.
@@ -48,7 +48,7 @@ enum KernelCollectionLinker {
         placed = anchorEmptySegments(tail.placed, at: tail.infoAddress, base: base)
         prelink = []
         for item in placed where item.image.identifier != "com.apple.kernel" {
-            prelink.append(prelinkInfo(item))
+            prelink.append(try prelinkInfo(item, placedKmod: true))
         }
         guard try prelinkBlob(prelink).count <= reserved else {
             throw PatcherError.invalidFormat("the mixed kernelcache prelink info outgrew its reserved segment")
@@ -649,6 +649,7 @@ enum KernelCollectionLinker {
         if Int(infoOffset) + infoReserve > file.count {
             file += [UInt8](repeating: 0, count: Int(infoOffset) + infoReserve - file.count)
         }
+        file.replaceSubrange(Int(infoOffset) ..< Int(infoOffset) + infoReserve, with: [UInt8](repeating: 0, count: infoReserve))
         file.replaceSubrange(Int(infoOffset) ..< Int(infoOffset) + info.count, with: info)
 
         let fixupBlob = try chainedFixups(fixups, base: base, segments: collectionSegments(placed, base: base, infoAddress: infoAddress, infoSize: UInt64(infoReserve), original: original))
@@ -1085,16 +1086,44 @@ enum KernelCollectionLinker {
         return raw
     }
 
-    static func prelinkInfo(_ item: Placed) -> [String: Any] {
-        var info = item.image.info
+    /// Codeless kexts and the KPI interfaces use this load address. The kernel
+    /// skips the executable path for it, and those entries have no kmod_info.
+    static let codelessLoadAddress: UInt64 = 0x7fff_ffff_ffff_ffff
+
+    /// `placedKmod` is false while the blob size is only an estimate: `__DATA`
+    /// is not placed yet, so `_kmod_info` cannot be remapped. The estimate still
+    /// writes an address of the same width.
+    static func prelinkInfo(_ item: Placed, placedKmod: Bool) throws -> [String: Any] {
+        // A cached KDK can still carry the prelink addresses of the collection
+        // it was extracted from. Those addresses are not in this mix.
+        var info = item.image.info.filter { !$0.key.hasPrefix("_Prelink") }
         info["CFBundleIdentifier"] = item.image.identifier
         if !item.image.path.isEmpty {
             info["_PrelinkBundlePath"] = "/System/Library/Extensions/\(item.image.path)"
         }
-        if !item.image.codeless, let text = item.segments.first(where: { $0.name == "__TEXT" }) {
-            info["_PrelinkExecutableLoadAddr"] = text.address
-            info["_PrelinkExecutableSize"] = item.segments.reduce(UInt64(0)) { $0 + $1.memorySize }
-            info["_PrelinkExecutableSourceAddr"] = text.address
+        if let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty {
+            info["_PrelinkExecutableRelativePath"] = executable
+        }
+        let kmod = item.image.symbols.first { $0.name == "_kmod_info" && $0.isDefinedInSection && $0.value != 0 }
+        let text = item.segments.first(where: { $0.name == "__TEXT" })
+        // KPI interfaces and bundles with no executable have no kmod_info.
+        // A real kext that lost the symbol must not be published as codeless.
+        if item.image.codeless || text == nil || item.image.identifier.hasPrefix("com.apple.kpi.") {
+            info["_PrelinkExecutableLoadAddr"] = codelessLoadAddress
+            return info
+        }
+        guard let kmod, let text else {
+            throw PatcherError.invalidFormat("\(item.image.identifier) has no _kmod_info")
+        }
+        info["_PrelinkExecutableLoadAddr"] = text.address
+        info["_PrelinkExecutableSize"] = item.segments.reduce(UInt64(0)) { $0 + $1.memorySize }
+        info["_PrelinkExecutableSourceAddr"] = text.address
+        if let address = remap(kmod.value, in: item) {
+            info["_PrelinkKmodInfo"] = address
+        } else if !placedKmod {
+            info["_PrelinkKmodInfo"] = text.address
+        } else {
+            throw PatcherError.invalidFormat("\(item.image.identifier) _kmod_info is outside the placed segments")
         }
         return info
     }
@@ -1267,6 +1296,24 @@ enum KernelCollectionLinker {
         }
         guard prelinkText.memorySize == 0, prelinkInfo.memorySize == 0 else {
             throw PatcherError.invalidFormat("the mixed kernel prelink segments are not empty")
+        }
+        // The kernel slides _PrelinkKmodInfo and reads kmod_info.address from it
+        // while the restore kernel loads its kexts. A missing or stale address
+        // faults in that read.
+        for info in try image.prelinkInfo() {
+            guard let identifier = info["CFBundleIdentifier"] as? String else { continue }
+            let load = (info["_PrelinkExecutableLoadAddr"] as? NSNumber)?.uint64Value
+            if load == nil || load == codelessLoadAddress { continue }
+            guard let kmod = (info["_PrelinkKmodInfo"] as? NSNumber)?.uint64Value, kmod != 0 else {
+                throw PatcherError.invalidFormat("\(identifier) has no _PrelinkKmodInfo")
+            }
+            guard let entry = image.entries.first(where: { $0.identifier == identifier }) else {
+                throw PatcherError.invalidFormat("\(identifier) has prelink info and no fileset entry")
+            }
+            let loaded = try KDKImage(entry: entry, in: image)
+            guard loaded.segments.contains(where: { kmod >= $0.address && kmod < $0.address + $0.memorySize }) else {
+                throw PatcherError.invalidFormat("\(identifier) _PrelinkKmodInfo is outside the kext")
+            }
         }
         for item in image.entries {
             let loaded = try KDKImage(entry: item, in: image)
