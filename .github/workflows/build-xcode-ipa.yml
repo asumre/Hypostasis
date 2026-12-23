@@ -1,7 +1,7 @@
 # .github/workflows/build-xcode-ipa.yml
 #
 # Builds Hypostasis.ipa and Hypostasis.tipa (TrollStore Lite / Dopamine) on GitHub Actions
-# using XcodeGen + xcodebuild on macos-15 (deployment target iOS 17.0).
+# using XcodeGen + xcodebuild on macos-15-intel (Intel, deployment target iOS 17.0).
 
 name: Build Hypostasis (Xcode)
 
@@ -14,7 +14,7 @@ env:
 
 jobs:
   build-xcode:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
 
     steps:
