@@ -29,7 +29,7 @@ static void answer(HvVirtioInput *d) {
     int kbd = d->kind == HV_VINPUT_KEYBOARD;
     switch (select) {
     case CFG_ID_NAME: {
-        const char *name = kbd ? "HengeVM Keyboard" : "HengeVM Mouse";
+        const char *name = kbd ? "HypostasisVM Keyboard" : "HypostasisVM Mouse";
         size = (uint32_t)strlen(name);
         memcpy(data, name, size);
         break;

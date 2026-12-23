@@ -1,4 +1,4 @@
-/* Runs a macOS arm64 executable through Henge's translation-layer loader in
+/* Runs a macOS arm64 executable through Hypostasis's translation-layer loader in
    this process, in a region shaped like iOS's, and never through dyld:
    tlrun [-v] [-strict] [-soft] [-noproc] [-region MB] [-shim LIB]... EXECUTABLE [ARGS...]
    -soft: missing symbols return 0 (said once) and missing classes and constants get stand-ins; -noproc: the program

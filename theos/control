@@ -1,0 +1,8 @@
+Package: com.hypostasis.app
+Name: Hypostasis
+Version: 0.3.0
+Architecture: iphoneos-arm64
+Description: ARM64 JIT emulator for Apple guests on iOS (Hypostasis Theos build)
+Maintainer: Hypostasis Contributors
+Author: Leviidev, MakrSas, theccraft-git, the6u6, Hypostasis Contributors
+Section: Utilities

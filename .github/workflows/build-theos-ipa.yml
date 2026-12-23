@@ -1,0 +1,105 @@
+# .github/workflows/build-theos-ipa.yml
+#
+# Builds Hypostasis.ipa and Hypostasis.tipa (TrollStore Lite / Dopamine) purely with Theos,
+# with zero Xcode project (.xcodeproj) and zero xcodegen/xcodebuild.
+
+name: Build Hypostasis (Theos)
+
+on:
+  workflow_dispatch: {}
+
+env:
+  THEOS: ${{ github.workspace }}/theos-sdk
+  HUSK: ${{ github.workspace }}/Husk
+  IOS_DEPS: ${{ github.workspace }}/Husk/build/ios-arm64/sysroot
+
+jobs:
+  build-theos:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out Hypostasis
+        uses: actions/checkout@v4
+        with:
+          path: Hypostasis
+
+      - name: Check out Husk (libslirp, glib, rppairing)
+        uses: actions/checkout@v4
+        with:
+          repository: Leviidev/Husk
+          path: Husk
+
+      - name: Install build tools and ldid
+        run: |
+          set -euxo pipefail
+          brew install cmake meson ninja pkg-config ldid
+          rustup target add aarch64-apple-ios || {
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            rustup target add aarch64-apple-ios
+          }
+
+      - name: Install Theos
+        run: |
+          set -euxo pipefail
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+
+      - name: Cache Husk iOS dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            Husk/third_party/build
+            Husk/build
+          key: husk-ios-arm64-${{ hashFiles('Husk/scripts/build_ios.sh', 'Husk/scripts/fetch_sources.sh') }}
+
+      - name: Fetch and build Husk iOS libraries
+        working-directory: Husk
+        run: |
+          set -euxo pipefail
+          bash scripts/fetch_sources.sh
+          bash scripts/build_ios.sh libffi glib libslirp
+          bash scripts/build_rppairing_ios.sh
+
+      - name: Copy prebuilt deps into Hypostasis
+        working-directory: Hypostasis
+        run: zsh ios/scripts/fetch_deps.sh
+
+      - name: Build restore stack (no Xcode project)
+        working-directory: Hypostasis
+        run: zsh tools/build_ios_restore.sh
+
+      - name: Build engine static libraries (no Xcode project)
+        working-directory: Hypostasis
+        run: make ios-lib
+
+      - name: Build and package Hypostasis via Theos
+        working-directory: Hypostasis
+        run: |
+          set -euxo pipefail
+          chmod +x theos/package_ipa.sh
+          make -C theos package-ipa
+
+      - name: Verify no Apple firmware / boot ROM in outputs
+        working-directory: Hypostasis
+        run: |
+          set -euxo pipefail
+          for pkg in dist/Hypostasis.ipa dist/Hypostasis.tipa; do
+            if unzip -l "$pkg" | grep -iE 'AVPBooter|AVPSEPBooter|\.ipsw'; then
+              echo "Apple firmware detected inside $pkg!" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload Hypostasis.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hypostasis-ipa-${{ github.sha }}
+          path: Hypostasis/dist/Hypostasis.ipa
+          if-no-files-found: error
+
+      - name: Upload Hypostasis.tipa (TrollStore Lite)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hypostasis-tipa-${{ github.sha }}
+          path: Hypostasis/dist/Hypostasis.tipa
+          if-no-files-found: error

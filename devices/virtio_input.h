@@ -1,5 +1,5 @@
-#ifndef HENGEVM_VIRTIO_INPUT_H
-#define HENGEVM_VIRTIO_INPUT_H
+#ifndef HYPOSTASISVM_VIRTIO_INPUT_H
+#define HYPOSTASISVM_VIRTIO_INPUT_H
 
 #include <pthread.h>
 

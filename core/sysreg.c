@@ -163,7 +163,7 @@ static int read_reg(HvCpu *cpu, uint32_t reg, uint64_t *v) {
        kernel reads error-status registers there (S3_6_C15_C0_0, S3_3_C15_C8_0..)
        when it reports a machine error; zero means no error recorded. */
     if ((reg >> 14) == 3 && ((reg >> 7) & 15) == 15) {
-        if (m->log) fprintf(stderr, "hengevm: read of implementation-defined S3_%u_C15_C%u_%u = 0\n", (reg >> 11) & 7,
+        if (m->log) fprintf(stderr, "hypostasisvm: read of implementation-defined S3_%u_C15_C%u_%u = 0\n", (reg >> 11) & 7,
                             (reg >> 3) & 15, reg & 7);
         *v = 0;
         return 0;
@@ -274,7 +274,7 @@ other:
     if (hv_gxf_impdef_write(cpu, reg, v) == 0) return 0;
     /* Apple implementation-defined registers (op0 3, CRn 15): ignored, see read_reg. */
     if ((reg >> 14) == 3 && ((reg >> 7) & 15) == 15) {
-        if (m->log) fprintf(stderr, "hengevm: write to implementation-defined S3_%u_C15_C%u_%u ignored\n", (reg >> 11) & 7,
+        if (m->log) fprintf(stderr, "hypostasisvm: write to implementation-defined S3_%u_C15_C%u_%u ignored\n", (reg >> 11) & 7,
                             (reg >> 3) & 15, reg & 7);
         return 0;
     }

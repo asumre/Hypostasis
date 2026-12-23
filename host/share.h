@@ -1,5 +1,5 @@
-#ifndef HENGEVM_SHARE_H
-#define HENGEVM_SHARE_H
+#ifndef HYPOSTASISVM_SHARE_H
+#define HYPOSTASISVM_SHARE_H
 
 #include <stddef.h>
 

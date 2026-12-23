@@ -132,7 +132,7 @@ static uint64_t tick(HvMachine *m, HvCpu *cpu) {
 static void *sep_thread(void *arg) {
     (void)arg;
     int r = hv_run(scpu);
-    fprintf(stderr, "hengevm: SEP core stopped (reason %d) at pc %llx el%u\n", r, (unsigned long long)scpu->pc, scpu->el);
+    fprintf(stderr, "hypostasisvm: SEP core stopped (reason %d) at pc %llx el%u\n", r, (unsigned long long)scpu->pc, scpu->el);
     return NULL;
 }
 
@@ -149,7 +149,7 @@ int hv_sep_start(HvVmapple *b, const char *rom_path, const char *storage_path, v
     if (sinited) hv_sep_stop();
     int r = jit_rx ? hv_machine_init_jit(&sm, jit_rx, jit_rw, jit_bytes) : hv_machine_init(&sm, jit_bytes);
     if (r) {
-        fprintf(stderr, "hengevm: SEP JIT init failed (%zu MB at %p/%p)\n", jit_bytes >> 20, jit_rx, jit_rw);
+        fprintf(stderr, "hypostasisvm: SEP JIT init failed (%zu MB at %p/%p)\n", jit_bytes >> 20, jit_rx, jit_rw);
         fflush(stderr);
         hv_machine_free(&sm);
         return -1;
@@ -158,21 +158,21 @@ int hv_sep_start(HvVmapple *b, const char *rom_path, const char *storage_path, v
     sm.log = b->m->log;
     srom = ram_or_die(ROM_SIZE); ssram = ram_or_die(SRAM_SIZE); stz0 = ram_or_die(TZ0_SIZE); svstd = ram_or_die(VSTD_SIZE);
     if (!srom || !ssram || !stz0 || !svstd) {
-        fprintf(stderr, "hengevm: SEP RAM mmap failed (rom %p sram %p tz0 %p vstd %p): %s\n",
+        fprintf(stderr, "hypostasisvm: SEP RAM mmap failed (rom %p sram %p tz0 %p vstd %p): %s\n",
                 (void *)srom, (void *)ssram, (void *)stz0, (void *)svstd, strerror(errno));
         fflush(stderr);
         return -1;
     }
     FILE *f = fopen(rom_path ? rom_path : "", "rb");
     if (!f) {
-        fprintf(stderr, "hengevm: cannot open SEP ROM %s: %s\n", rom_path ? rom_path : "(null)", strerror(errno));
+        fprintf(stderr, "hypostasisvm: cannot open SEP ROM %s: %s\n", rom_path ? rom_path : "(null)", strerror(errno));
         fflush(stderr);
         return -1;
     }
     size_t n = fread(srom, 1, ROM_SIZE, f);
     fclose(f);
     if (!n) {
-        fprintf(stderr, "hengevm: SEP ROM %s is empty\n", rom_path);
+        fprintf(stderr, "hypostasisvm: SEP ROM %s is empty\n", rom_path);
         fflush(stderr);
         return -1;
     }
@@ -190,7 +190,7 @@ int hv_sep_start(HvVmapple *b, const char *rom_path, const char *storage_path, v
     saes = hv_aes_create(&sm, sgic, 0x30220000ull, 0x30230000ull, 32 + 0x12);
     hv_vpiop_attach_sep(b->vpiop, &sm, sgic, 0x30250000ull, 32 + 0x14);
     store_fd = storage_path ? open(storage_path, O_RDWR) : -1;
-    if (store_fd < 0) fprintf(stderr, "hengevm: no SEPStorage: sepOS will panic in SEPD/VSTR\n");
+    if (store_fd < 0) fprintf(stderr, "hypostasisvm: no SEPStorage: sepOS will panic in SEPD/VSTR\n");
     sm.tick = tick;
     scpu = calloc(1, sizeof *scpu);
     if (!scpu) return -1;
@@ -207,7 +207,7 @@ int hv_sep_start(HvVmapple *b, const char *rom_path, const char *storage_path, v
            The default stack is enough for this core. */
         pthread_attr_init(&attr);
         if (pthread_create(&sthread, &attr, sep_thread, NULL)) {
-            fprintf(stderr, "hengevm: SEP thread failed (8 MB stack: %s; default: %s)\n", strerror(err), strerror(errno));
+            fprintf(stderr, "hypostasisvm: SEP thread failed (8 MB stack: %s; default: %s)\n", strerror(err), strerror(errno));
             fflush(stderr);
             pthread_attr_destroy(&attr);
             return -1;
@@ -215,7 +215,7 @@ int hv_sep_start(HvVmapple *b, const char *rom_path, const char *storage_path, v
     }
     pthread_attr_destroy(&attr);
     srunning = 1;
-    fprintf(stderr, "hengevm: SEP core started from %s\n", rom_path);
+    fprintf(stderr, "hypostasisvm: SEP core started from %s\n", rom_path);
     return 0;
 }
 

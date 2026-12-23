@@ -4,8 +4,8 @@
 
    One container image: a raw disk image, a UDIF .dmg (the cryptex images in an IPSW),
    or an image wrapped in an IM4P as Apple's ramdisks are. */
-#ifndef HENGE_APFS_H
-#define HENGE_APFS_H
+#ifndef HYPOSTASIS_APFS_H
+#define HYPOSTASIS_APFS_H
 
 #include <stddef.h>
 #include <stdint.h>

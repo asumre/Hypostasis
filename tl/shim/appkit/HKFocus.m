@@ -2,7 +2,7 @@
    (cocos2d-x's CCImage: lockFocus on an NSImage, [[NSAffineTransform transform] set], drawInRect:, then
    -[NSBitmapImageRep initWithFocusedViewRect:] and bitmapData).
 
-   - NSAffineTransform's -set and -concat (AppKit additions to a Foundation class) act on Henge's current
+   - NSAffineTransform's -set and -concat (AppKit additions to a Foundation class) act on Hypostasis's current
      NSGraphicsContext. -set makes the matrix the device's (a focused image's pixels), as AppKit does, so the
      identity undoes the screen scale lockFocus applied.
    - -[NSBitmapImageRep initWithFocusedViewRect:] (HKDraw.m answers nil) copies the rectangle, in the current

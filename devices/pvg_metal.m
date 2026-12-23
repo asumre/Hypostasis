@@ -20,7 +20,7 @@
 /* 1080p shrunk onto a phone would make a normal pointer a few dots across; an iPad's screen needs less. */
 static int cursor_scale(void) {
 #if TARGET_OS_IPHONE
-    NSInteger saved = [[NSUserDefaults standardUserDefaults] integerForKey:@"henge.cursor.scale"];
+    NSInteger saved = [[NSUserDefaults standardUserDefaults] integerForKey:@"hypostasis.cursor.scale"];
     if (saved >= 1 && saved <= 3) return (int)saved;
     static int defaultScale;
     static dispatch_once_t once;
@@ -241,7 +241,7 @@ static BOOL linear_texture_fits(id<MTLDevice> device, MTLTextureDescriptor *t, u
     BOOL ok = row >= t.width * bpp && (!align || (row % align == 0 && offset % align == 0)) && offset + row * t.height <= length;
     if (!ok) {
         static int told;
-        if (told++ < 8) fprintf(stderr, "hengevm: pvg-metal: a %lux%lu format %lu texture can't sit on rows of %llu bytes at %llu in %lu: left empty\n",
+        if (told++ < 8) fprintf(stderr, "hypostasisvm: pvg-metal: a %lux%lu format %lu texture can't sit on rows of %llu bytes at %llu in %lu: left empty\n",
                                 (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat, row, offset, (unsigned long)length);
     }
     return ok;
@@ -294,7 +294,7 @@ static BOOL map_pages(HvReplay *r, uint32_t task, HvObject *o) {
         vm_prot_t cur, max;
         kern_return_t kr = vm_remap(mach_task_self(), &to, 0x4000, 0, VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)src, FALSE, &cur, &max, VM_INHERIT_NONE);
         if (kr != KERN_SUCCESS) {
-            fprintf(stderr, "hengevm: pvg-metal: vm_remap failed: %d\n", kr);
+            fprintf(stderr, "hypostasisvm: pvg-metal: vm_remap failed: %d\n", kr);
             vm_deallocate(mach_task_self(), base, n << 14);
             free(pages);
             return NO;
@@ -363,7 +363,7 @@ static MTLTextureSwizzleChannels safe_swizzle(const uint8_t *sw, const uint8_t *
         if (sw[i] > MTLTextureSwizzleAlpha) {
             static int told;
             if (told++ < 3) {
-                fprintf(stderr, "hengevm: pvg-metal: %s swizzle %u %u %u %u is not a Metal swizzle; using RGBA. desc:", what, sw[0], sw[1], sw[2], sw[3]);
+                fprintf(stderr, "hypostasisvm: pvg-metal: %s swizzle %u %u %u %u is not a Metal swizzle; using RGBA. desc:", what, sw[0], sw[1], sw[2], sw[3]);
                 for (size_t j = 0; j < desc_len; j++) fprintf(stderr, " %02x", desc[j]);
                 fputc('\n', stderr);
             }
@@ -426,7 +426,7 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
 - (void)complain:(NSString *)what {
     if ([complaints containsObject:what]) return;
     [complaints addObject:what];
-    fprintf(stderr, "hengevm: pvg-metal: %s\n", what.UTF8String);
+    fprintf(stderr, "hypostasisvm: pvg-metal: %s\n", what.UTF8String);
 }
 
 /* A kernel that does nothing. Metal's deserializer aborts the whole app when a compute pipeline's function is nil, which
@@ -636,7 +636,7 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
     o->vpage = h.vpage;
     o->guest_backed = YES;
     heap_bytes += h.length;
-    if (getenv("HV_PVG_HEAP_LOG")) fprintf(stderr, "hengevm: pvg-metal: heap %llu KB at page %u, flags %x, now %llu MB of heaps\n", h.length >> 10, h.vpage, h.flags, heap_bytes >> 20);
+    if (getenv("HV_PVG_HEAP_LOG")) fprintf(stderr, "hypostasisvm: pvg-metal: heap %llu KB at page %u, flags %x, now %llu MB of heaps\n", h.length >> 10, h.vpage, h.flags, heap_bytes >> 20);
 }
 
 /* A buffer in a heap: {heap, offset, length}. */
@@ -814,7 +814,7 @@ static IOSurfaceRef make_iosurface(HvObject *to, const uint8_t *desc, uint64_t a
         static int logged;
         if (planes >= 2 && logged++ < 4)
             for (uint32_t i = 0; i < planes && i < IOSurfaceGetPlaneCount(made) && i < 4; i++)
-                fprintf(stderr, "hengevm: video plane %u guest off %llu row %llu h %llu; host row %zu h %zu\n",
+                fprintf(stderr, "hypostasisvm: video plane %u guest off %llu row %llu h %llu; host row %zu h %zu\n",
                         i, (unsigned long long)to->plane_from[i], (unsigned long long)to->plane_row[i],
                         (unsigned long long)to->plane_h[i], IOSurfaceGetBytesPerRowOfPlane(made, i),
                         IOSurfaceGetHeightOfPlane(made, i));
@@ -998,7 +998,7 @@ static void sync_iosurface(HvObject *s) {
             surface->planar_key = pk;
             planar_uses[pk] = @(planar_uses[pk].unsignedIntValue + 1);
             static int told;
-            if (told++ < 8) fprintf(stderr, "hengevm: pvg-metal: surface %llu shares the host surface of the same guest memory (%s)\n", mapping, pk.UTF8String);
+            if (told++ < 8) fprintf(stderr, "hypostasisvm: pvg-metal: surface %llu shares the host surface of the same guest memory (%s)\n", mapping, pk.UTF8String);
         } else {
             surface->iosurface = made;
             if (made) {
@@ -1017,7 +1017,7 @@ static void sync_iosurface(HvObject *s) {
             sync_iosurface(surface);
         }
     }
-    fprintf(stderr, "hengevm: pvg-metal: surface %llu: %llux%llu, row %llu, %llu KB, fourcc %c%c%c%c planes %u\n", mapping, (unsigned long long)sw, (unsigned long long)sh, row, alloc >> 10, desc[7], desc[6], desc[5], desc[4], planes);
+    fprintf(stderr, "hypostasisvm: pvg-metal: surface %llu: %llux%llu, row %llu, %llu KB, fourcc %c%c%c%c planes %u\n", mapping, (unsigned long long)sw, (unsigned long long)sh, row, alloc >> 10, desc[7], desc[6], desc[5], desc[4], planes);
         return surface;
 }
 
@@ -1038,7 +1038,7 @@ static void sync_iosurface(HvObject *s) {
 
 - (void)makeMappedTexture:(HvObject *)o at:(uint64_t)at task:(uint32_t)task {
     /* d holds a v2 description (tag 0x39, 0x38 bytes) whose swizzle sits at +0x23..0x26: with only 32 bytes
-       read those came from the stack, and macOS 27.2's first surface made Metal abort Henge (swizzle 193). */
+       read those came from the stack, and macOS 27.2's first surface made Metal abort Hypostasis (swizzle 193). */
     struct __attribute__((packed)) { uint64_t mapping; uint32_t tag, size, ref; uint8_t d[64]; } h;
     memset(&h, 0, sizeof h);
     const uint32_t head = (uint32_t)offsetof(__typeof__(h), d);
@@ -1065,7 +1065,7 @@ static void sync_iosurface(HvObject *s) {
     MTLTextureSwizzleChannels sw = t.swizzle;
     if (sw.red != MTLTextureSwizzleRed || sw.green != MTLTextureSwizzleGreen || sw.blue != MTLTextureSwizzleBlue || sw.alpha != MTLTextureSwizzleAlpha) {
         static int told;
-        if (told++ < 3) fprintf(stderr, "hengevm: pvg-metal: surface %llu asked for swizzle %u %u %u %u; drawing it unswizzled\n", h.mapping, sw.red, sw.green, sw.blue, sw.alpha);
+        if (told++ < 3) fprintf(stderr, "hypostasisvm: pvg-metal: surface %llu asked for swizzle %u %u %u %u; drawing it unswizzled\n", h.mapping, sw.red, sw.green, sw.blue, sw.alpha);
         t.swizzle = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha);
     }
     o->surface = surface;
@@ -1085,7 +1085,7 @@ static void sync_iosurface(HvObject *s) {
     }
     if (plane) {
         static int told;
-        if (told++ < 8) fprintf(stderr, "hengevm: pvg-metal: surface %llu: texture %lux%lu format %lu on plane %u\n", h.mapping,
+        if (told++ < 8) fprintf(stderr, "hypostasisvm: pvg-metal: surface %llu: texture %lux%lu format %lu on plane %u\n", h.mapping,
                                 (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat, plane);
     }
     if (surface->iosurface) {
@@ -1129,7 +1129,7 @@ static void sync_iosurface(HvObject *s) {
             uint64_t at = (uint64_t)e[2] << 32 | e[1];
             [self makeMappedTexture:again at:at task:task];
             static int told;
-            if (again->object && told++ < 30) fprintf(stderr, "hengevm: pvg-metal: task %u ref %u: texture made on try %u%s\n", task, ref, tries, replaced ? " (surface replaced)" : "");
+            if (again->object && told++ < 30) fprintf(stderr, "hypostasisvm: pvg-metal: task %u ref %u: texture made on try %u%s\n", task, ref, tries, replaced ? " (surface replaced)" : "");
             return again;
         }
         if (!o->follows) return o;
@@ -1340,7 +1340,7 @@ typedef struct {
                         (unsigned long)a.texture.usage, (unsigned long)a.texture.storageMode, (unsigned long)a.level, (unsigned long)a.slice,
                         (unsigned long)a.loadAction, (unsigned long)a.storeAction, (unsigned long)a.storeActionOptions, a.resolveTexture ? "yes" : "no");
             }
-            for (int i = -2; i < 8; i++) { /* a named attachment Henge has no texture for: its object table entry */
+            for (int i = -2; i < 8; i++) { /* a named attachment Hypostasis has no texture for: its object table entry */
                 uint32_t o = i == -2 ? 0 : i == -1 ? 0x28 : 0x4c + (uint32_t)i * 0x3c, ref = o + 4 <= r.size ? U32(o) : 0;
                 if (!ref || [self get:ref task:task]) continue;
                 uint64_t list = hv_pvg_lite_task_objects(lite, task);
@@ -1360,7 +1360,7 @@ typedef struct {
         }
     }
     pre_raster_samples = pre_imageblock = pre_threadgroup = pre_tile_w = pre_tile_h = 0;
-    /* An attachment the guest names but Henge never made (a texture from a record it doesn't know) leaves a pass with
+    /* An attachment the guest names but Hypostasis never made (a texture from a record it doesn't know) leaves a pass with
        no attachments; with a render size and no sample count, the GPU driver aborts the whole app building it. Skip it. */
     int named = 0, made = 0;
     for (int i = -2; i < 8; i++) {
@@ -1371,7 +1371,7 @@ typedef struct {
     }
     if (named && made < named) {
         static int told;
-        if (told++ < 20) fprintf(stderr, "hengevm: pvg-metal: pass skipped: %d of its %d attachments were never made\n", named - made, named);
+        if (told++ < 20) fprintf(stderr, "hypostasisvm: pvg-metal: pass skipped: %d of its %d attachments were never made\n", named - made, named);
         return nil;
     }
     if (!named && !d.defaultRasterSampleCount) d.defaultRasterSampleCount = 1;
@@ -2064,7 +2064,7 @@ typedef struct {
     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
         if (done.error) {
             self->failed++;
-            fprintf(stderr, "hengevm: pvg-metal: command buffer: %s\n", done.error.localizedDescription.UTF8String);
+            fprintf(stderr, "hypostasisvm: pvg-metal: command buffer: %s\n", done.error.localizedDescription.UTF8String);
         }
         if (complete) hv_pvg_lite_complete(l, ch, stamp);
         atomic_fetch_sub(&self->inflight, 1);
@@ -2211,7 +2211,7 @@ typedef struct {
     if (++execs % 2000 == 0) {
         static double t0;
         if (!t0) t0 = now_seconds();
-        fprintf(stderr, "hengevm: pvg-metal: %llu execs, %llu draws, %llu failed, %llu synced, %llu remaps, %.0f s; encoding %.2f s, waiting for the GPU %.2f s\n", (unsigned long long)execs, (unsigned long long)draws, (unsigned long long)failed, (unsigned long long)synced, (unsigned long long)remaps, now_seconds() - t0, encode_time, gpu_wait_time);
+        fprintf(stderr, "hypostasisvm: pvg-metal: %llu execs, %llu draws, %llu failed, %llu synced, %llu remaps, %.0f s; encoding %.2f s, waiting for the GPU %.2f s\n", (unsigned long long)execs, (unsigned long long)draws, (unsigned long long)failed, (unsigned long long)synced, (unsigned long long)remaps, now_seconds() - t0, encode_time, gpu_wait_time);
         encode_time = gpu_wait_time = 0;
     }
     return YES;
@@ -2362,7 +2362,7 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         target.maximumDrawableCount = 3;
         [CATransaction commit];
         prepared_layer = target;
-        fprintf(stderr, "hengevm: pvg-metal: half-float display surfaces are shown %s (HV_PVG_HALF=%s)\n",
+        fprintf(stderr, "hypostasisvm: pvg-metal: half-float display surfaces are shown %s (HV_PVG_HALF=%s)\n",
                 hv_half_mode_get() == 1 ? "as LINEAR light with an sRGB encode" : "as display-encoded values, passed through", hv_half_mode_get() == 1 ? "linear" : "encoded/default");
         if (cp.on) cp_log_layer(self, target);
     }
@@ -2407,7 +2407,7 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
     if (!surface) { [self complain:[NSString stringWithFormat:@"swap to unknown surface %llu", mapping]]; return; }
     on_screen = mapping;
     BOOL half = surface->fourcc == 'RGhA';
-    if (!screen_tex) fprintf(stderr, "hengevm: display scanout format %s (%ux%u)\n",
+    if (!screen_tex) fprintf(stderr, "hypostasisvm: display scanout format %s (%ux%u)\n",
                              half ? "RGBA16Float" : "BGRA8Unorm", surface->surface_w, surface->surface_h);
     if (!surface->scanout) {
         MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:half ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm
@@ -2542,7 +2542,7 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
             [e setRenderPipelineState:cursor_pipe];
             [e setVertexBytes:r length:sizeof r atIndex:0];
             [e setFragmentTexture:ctex atIndex:0];
-            NSNumber *sharpSetting = [[NSUserDefaults standardUserDefaults] objectForKey:@"henge.cursor.sharp"];
+            NSNumber *sharpSetting = [[NSUserDefaults standardUserDefaults] objectForKey:@"hypostasis.cursor.sharp"];
             [e setFragmentSamplerState:sharpSetting && !sharpSetting.boolValue ? screen_sampler : cursor_sampler atIndex:0];
             [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         }
@@ -2677,7 +2677,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) return NULL;
         if (![dev respondsToSelector:@selector(newRenderPipelineDescriptorWithSerializedData:deserializationContext:)]) {
-            fprintf(stderr, "hengevm: pvg-metal: this Metal cannot read serialized pipelines; no drawing\n");
+            fprintf(stderr, "hypostasisvm: pvg-metal: this Metal cannot read serialized pipelines; no drawing\n");
             return NULL;
         }
         Protocol *proto = objc_getProtocol("MTLDeserializationContext");
@@ -2687,8 +2687,8 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->completions = dispatch_group_create();
         r->device = dev;
         r->queue = [dev newCommandQueueWithMaxCommandBufferCount:64];
-        r->worker = dispatch_queue_create("hengevm.pvg", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
-        r->presenter = dispatch_queue_create("hengevm.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        r->worker = dispatch_queue_create("hypostasisvm.pvg", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        r->presenter = dispatch_queue_create("hypostasisvm.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         r->screen_lock = OS_UNFAIR_LOCK_INIT;
         r->tasks = [NSMutableDictionary new];
         r->mapped_textures = [NSMutableDictionary new];
@@ -2713,7 +2713,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
             r->shot_timer = timer;
         }
 #endif
-        fprintf(stderr, "hengevm: pvg-metal: drawing on %s\n", dev.name.UTF8String);
+        fprintf(stderr, "hypostasisvm: pvg-metal: drawing on %s\n", dev.name.UTF8String);
         return (HvPvgMetal *)CFBridgingRetain(r);
     }
 }
@@ -2864,7 +2864,7 @@ void hv_pvg_metal_unmap(HvPvgMetal *m, uint32_t mapping) {
     HvReplay *r = (__bridge HvReplay *)m;
     dispatch_async(r->worker, ^{
         /* The last mapping of a shared multi-plane surface takes its table entry along: the entry holds the host
-           IOSurface (4K video frames are 27-65 MB of Henge's own memory), and the guest reuses its memory for others. */
+           IOSurface (4K video frames are 27-65 MB of Hypostasis's own memory), and the guest reuses its memory for others. */
         HvObject *s = r->surfaces[@(mapping)];
         NSString *pk = s ? s->planar_key : nil;
         if (pk) {
@@ -2966,7 +2966,7 @@ void hv_pvg_metal_quiesce(HvPvgMetal *m) {
                 [cb commit];
                 [cb waitUntilCompleted];
             }
-            fprintf(stderr, "hengevm: pvg-metal: quiesced, %u GPU-only objects copied to guest memory\n", copied);
+            fprintf(stderr, "hypostasisvm: pvg-metal: quiesced, %u GPU-only objects copied to guest memory\n", copied);
         });
         dispatch_group_wait(r->completions, DISPATCH_TIME_FOREVER);
     }
@@ -3030,5 +3030,5 @@ void hv_pvg_metal_set_display_state(HvPvgMetal *m, const void *in, size_t len) {
             [r drawCursor];
         }
     });
-    fprintf(stderr, "hengevm: pvg-metal: screen %llu and a %ux%u pointer restored\n", (unsigned long long)d.on_screen, d.cursor_w, d.cursor_h);
+    fprintf(stderr, "hypostasisvm: pvg-metal: screen %llu and a %ux%u pointer restored\n", (unsigned long long)d.on_screen, d.cursor_w, d.cursor_h);
 }

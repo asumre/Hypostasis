@@ -486,7 +486,7 @@ int hv_pvg_attach(HvVmapple *b, const char *screenshot) {
         if (!pgdev) return -1;
 
         PGDisplayDescriptor *dd = [PGDisplayDescriptor new];
-        dd.name = @"HengeVM display";
+        dd.name = @"HypostasisVM display";
         dd.sizeInMillimeters = NSMakeSize(400., 300.);
         dd.queue = dispatch_get_main_queue();
         dd.newFrameEventHandler = ^{
@@ -494,7 +494,7 @@ int hv_pvg_attach(HvVmapple *b, const char *screenshot) {
         };
         dd.modeChangeHandler = ^(PGDisplayCoord_t size, OSType format) {
             (void)format;
-            if (board->m->log) fprintf(stderr, "hengevm: pvg: display mode %ux%u\n", size.x, size.y);
+            if (board->m->log) fprintf(stderr, "hypostasisvm: pvg: display mode %ux%u\n", size.x, size.y);
             if (size.x < 320 || size.y < 240) return; /* a pointer glyph passed off as a mode: not the screen */
             width = size.x;
             height = size.y;
@@ -586,7 +586,7 @@ static void key(uint16_t mac, int down) {
     } else {
         [NSCursor unhide];
     }
-    self.window.title = on ? @"HengeVM — press Control+Option to release the mouse" : @"HengeVM — click to use the mouse";
+    self.window.title = on ? @"HypostasisVM — press Control+Option to release the mouse" : @"HypostasisVM — click to use the mouse";
 }
 
 - (void)keyDown:(NSEvent *)e {
@@ -724,7 +724,7 @@ void hv_pvg_window_run(void) {
         static HVWindowDelegate *delegate;
         delegate = [HVWindowDelegate new];
         w.delegate = delegate;
-        w.title = @"HengeVM — click to use the mouse";
+        w.title = @"HypostasisVM — click to use the mouse";
         [w center];
         [w makeKeyAndOrderFront:nil];
         [w makeFirstResponder:v];
@@ -779,7 +779,7 @@ void hv_pvg_lite_window_run(HvPvgLite *p, unsigned width, unsigned height,
         NSWindow *w = [[NSWindow alloc] initWithContentRect:frame
                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
                                                     backing:NSBackingStoreBuffered defer:NO];
-        w.title = @"hengevm";
+        w.title = @"hypostasisvm";
         NSView *v = [[NSView alloc] initWithFrame:frame];
         v.wantsLayer = YES;
         lite_layer = v.layer;

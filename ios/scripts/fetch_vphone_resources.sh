@@ -5,7 +5,7 @@
 # OpenAVB, OpenSEP, vphoned (iPhone) and vphoned-tvos (HomePod), the patch
 # presets and the kernelcache recipes. Without those, device install fails
 # looking for OpenAVB.bin.
-# watchos-monolith is a SiliconShift preset in the app's built-in catalog.
+# watchos-monolith is a Hypostasis preset in the app's built-in catalog.
 # The upstream bundle ships watchos.plist, not watchos-monolith.plist.
 set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"

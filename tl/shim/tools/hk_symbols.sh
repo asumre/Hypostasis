@@ -1,6 +1,6 @@
 #!/bin/sh
 # hk_symbols.sh OUT.c OBJ...: the table of every global C symbol (function or constant) the objects define, for
-# hk_lookup. Objective-C metadata and Henge's own hk_ names are left out. Names are bound with asm labels, so the
+# hk_lookup. Objective-C metadata and Hypostasis's own hk_ names are left out. Names are bound with asm labels, so the
 # table needs no prototypes.
 out=$1; shift
 # Classes too (_OBJC_CLASS_$_X, _OBJC_METACLASS_$_X): iOS has its own classes named NSColor and NSFont, so a class

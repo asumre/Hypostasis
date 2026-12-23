@@ -6,15 +6,15 @@ OUT="build/display-check"
 mkdir -p "$OUT"
 IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 SOURCES=()
-while IFS= read -r source; do SOURCES+=("$source"); done < <(find ios/Henge -name '*.swift' -print | sort)
-SOURCES+=(ios/HengeJITHelper/HengeJITMessages.swift)
+while IFS= read -r source; do SOURCES+=("$source"); done < <(find ios/Hypostasis -name '*.swift' -print | sort)
+SOURCES+=(ios/HypostasisJITHelper/HypostasisJITMessages.swift)
 
 # Compile the complete Swift app against the real SDK, keeping the iOS 17 deployment target.
 # Linking/package export still require the dependencies described in ios/README.md.
 xcrun swiftc -emit-object -whole-module-optimization -swift-version 5 \
   -target arm64-apple-ios17.0 -sdk "$IOS_SDK" \
-  -import-objc-header ios/Henge/HengeBridge.h -Ihost -Icore -Idevices \
-  "${SOURCES[@]}" -o "$OUT/Henge.o"
+  -import-objc-header ios/Hypostasis/HypostasisBridge.h -Ihost -Icore -Idevices \
+  "${SOURCES[@]}" -o "$OUT/Hypostasis.o"
 
 # Compile the renderer for both consumers. Suppress only warnings already present upstream.
 COMMON=(-std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations -Wno-shadow-ivar -fobjc-arc -Icore -Ihost -Idevices)

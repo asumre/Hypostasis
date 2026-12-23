@@ -1,5 +1,5 @@
-#ifndef HENGEVM_AES_H
-#define HENGEVM_AES_H
+#ifndef HYPOSTASISVM_AES_H
+#define HYPOSTASISVM_AES_H
 
 #include <stdint.h>
 

@@ -10,7 +10,7 @@
 #include "mmu.h"
 #include "gxf.h"
 
-/* Only EL0 and EL1 exist for the guest; HengeVM plays EL2 (PSCI over HVC, as
+/* Only EL0 and EL1 exist for the guest; HypostasisVM plays EL2 (PSCI over HVC, as
    QEMU's vmapple machine sets up) and there is no EL3. */
 
 #define PSTATE_EXTRA_MASK ((1ull << 22) | (1ull << 23) | (1ull << 12) | (1ull << 24) | (1ull << 25))
@@ -123,7 +123,7 @@ static void hv_report_kernel_panic(HvCpu *cpu) {
                         if (c == '\n' || c == '\t' || (c >= 32 && c < 127)) out[len++] = (char)c;
                     }
                     out[len] = 0;
-                    fprintf(stderr, "hengevm: panic text at PA %llx:\n%s\n",
+                    fprintf(stderr, "hypostasisvm: panic text at PA %llx:\n%s\n",
                             (unsigned long long)(ram->pa + (uint64_t)(p - ram->host)), out);
                     printed = 1;
                     break;
@@ -132,7 +132,7 @@ static void hv_report_kernel_panic(HvCpu *cpu) {
             }
         }
     }
-    if (!printed) fprintf(stderr, "hengevm: kernel hit the debugger trap with no panic text in RAM\n");
+    if (!printed) fprintf(stderr, "hypostasisvm: kernel hit the debugger trap with no panic text in RAM\n");
 }
 
 void hv_raise_undef(HvCpu *cpu, uint64_t pc) {
@@ -164,14 +164,14 @@ void hv_raise_undef(HvCpu *cpu, uint64_t pc) {
            that trap still stops the machine. */
         if ((cpu->x[0] & 0xffffffffu) == 1) {
             if (cpu->m->log)
-                fprintf(stderr, "hengevm: stackshot debugger trap, continuing\n");
+                fprintf(stderr, "hypostasisvm: stackshot debugger trap, continuing\n");
             cpu->pc = pc + 4;
             cpu->exit_reason = HV_EXIT_BRANCH;
             return;
         }
         hv_report_kernel_panic(cpu);
         if (cpu->m->log) {
-            fprintf(stderr, "hengevm: panic registers x0 %llx x1 %llx x2 %llx x3 %llx lr %llx sp %llx\n",
+            fprintf(stderr, "hypostasisvm: panic registers x0 %llx x1 %llx x2 %llx x3 %llx lr %llx sp %llx\n",
                     (unsigned long long)cpu->x[0], (unsigned long long)cpu->x[1],
                     (unsigned long long)cpu->x[2], (unsigned long long)cpu->x[3],
                     (unsigned long long)cpu->x[30], (unsigned long long)cpu->sp);
@@ -226,7 +226,7 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
     case 0x84000008:                                         /* SYSTEM_OFF */
     case 0x84000009:                                         /* SYSTEM_RESET */
         if (cpu->m->log)
-            fprintf(stderr, "hengevm: guest requested %s on cpu %u\n",
+            fprintf(stderr, "hypostasisvm: guest requested %s on cpu %u\n",
                     (uint32_t)fn == 0x84000008 ? "shutdown" : "restart", cpu->index);
         hv_machine_halt(cpu->m, (uint32_t)fn == 0x84000008 ? HV_HALT_SHUTDOWN : HV_HALT_RESET);
         return 0;
@@ -277,7 +277,7 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
         return t->off ? 1 : 0;
     }
     /* vmapple's paravirtualized PAC (XNU osfmk/arm64/hv_hvc.h): the guest
-       cannot program PAC keys itself, so the hypervisor does. HengeVM never
+       cannot program PAC keys itself, so the hypervisor does. HypostasisVM never
        signs pointers, so there is nothing to program; each call only has to
        succeed (XNU spins on a nonzero x0). */
     case 0xc1000000: /* VMAPPLE_PAC_SET_INITIAL_STATE */
@@ -299,7 +299,7 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
     case 0x8300ff01:
         return 0;
     default:
-        if (cpu->m->log) fprintf(stderr, "hengevm: unknown hypervisor call %#llx (x1 %#llx) at el%u\n",
+        if (cpu->m->log) fprintf(stderr, "hypostasisvm: unknown hypervisor call %#llx (x1 %#llx) at el%u\n",
                                  (unsigned long long)fn, (unsigned long long)cpu->x[1], cpu->el);
         return (uint64_t)-1;                                 /* NOT_SUPPORTED */
     }

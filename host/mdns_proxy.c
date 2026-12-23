@@ -105,7 +105,7 @@ static int split(Service *s) {
 static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceErrorType err, const char *name,
                        const char *type, const char *domain, void *ctx) {
     (void)ref; (void)flags; (void)domain; (void)ctx;
-    fprintf(stderr, "hengevm: published %s %s: %d\n", name, type, err);
+    fprintf(stderr, "hypostasisvm: published %s %s: %d\n", name, type, err);
 }
 
 /* AirPlay hands the sender more ports inside its encrypted setup (events, buffered audio, timing, control),
@@ -140,8 +140,8 @@ static void forward_range(void) {
     /* AirPlay 2's clock: PTP event and general messages. A host that keeps its own (a Mac's timed) holds them. */
     for (int p = 319; p <= 320; p++)
         if (slirp_add_hostfwd(slirp_for_fwd, 1, any, p, guest, p) != 0)
-            fprintf(stderr, "hengevm: PTP port %d is the host's own: AirPlay audio to the guest will not start\n", p);
-    fprintf(stderr, "hengevm: forwarded guest ports %d-%d: %d TCP, %d UDP\n", first, last, tcp, udp);
+            fprintf(stderr, "hypostasisvm: PTP port %d is the host's own: AirPlay audio to the guest will not start\n", p);
+    fprintf(stderr, "hypostasisvm: forwarded guest ports %d-%d: %d TCP, %d UDP\n", first, last, tcp, udp);
 }
 
 static void publish(Service *s) {
@@ -158,12 +158,12 @@ static void publish(Service *s) {
     if (!s->host_port) {
         for (int p = s->guest_port, tries = 0; tries < 40; tries++, p = 20000 + (s->guest_port + tries * 7919) % 40000)
             if (slirp_add_hostfwd(slirp_for_fwd, s->udp, any, p, guest, s->guest_port) == 0) { s->host_port = (uint16_t)p; break; }
-        if (!s->host_port) { fprintf(stderr, "hengevm: no host port for %s\n", s->instance); return; }
+        if (!s->host_port) { fprintf(stderr, "hypostasisvm: no host port for %s\n", s->instance); return; }
     }
     if (strstr(s->type, "_airplay") || strstr(s->type, "_raop")) forward_range();
     DNSServiceErrorType e = DNSServiceRegister(&s->ref, 0, 0, s->name, s->type, NULL, NULL, htons(s->host_port),
                                                s->txt_len, s->txt, registered, NULL);
-    fprintf(stderr, "hengevm: publishing %s (%s) guest port %u on host port %u: %d\n", s->name, s->type,
+    fprintf(stderr, "hypostasisvm: publishing %s (%s) guest port %u on host port %u: %d\n", s->name, s->type,
             s->guest_port, s->host_port, e);
     if (e) s->ref = NULL;
 }

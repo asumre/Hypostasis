@@ -1,5 +1,5 @@
-#ifndef HENGEVM_MDNS_PROXY_H
-#define HENGEVM_MDNS_PROXY_H
+#ifndef HYPOSTASISVM_MDNS_PROXY_H
+#define HYPOSTASISVM_MDNS_PROXY_H
 
 #include <stdint.h>
 

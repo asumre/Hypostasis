@@ -178,7 +178,7 @@ int recovery_enter_restore(struct idevicerestore_client_t* client, plist_t build
 	}
 
 	unsigned long radio_error = 0;
-	/* HengeVM: a virtual Mac has no radio, and macOS 27's iBEC (mBoot) panics answering a getenv of a
+	/* HypostasisVM: a virtual Mac has no radio, and macOS 27's iBEC (mBoot) panics answering a getenv of a
 	   variable it does not have (its cmd-results message overflows), so radio-error is not asked. */
 	value = NULL;
 	if (getenv("HV_ASK_RADIO_ERROR"))

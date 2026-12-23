@@ -1,4 +1,4 @@
-/* Henge's Mach-O loader for the Mac-app translation layer. See tl_loader.h. */
+/* Hypostasis's Mach-O loader for the Mac-app translation layer. See tl_loader.h. */
 #include "tl_loader.h"
 
 #include <dlfcn.h>
@@ -1297,7 +1297,7 @@ static TlImage *load_one(const char *path, char *err, size_t errlen) {
 }
 
 /* A started process's copy of a library keeps only the categories on its own classes: one on a class the process
-   shares (Foundation's, Henge's AppKit's, the first copy's) would re-point that class's methods at this copy's code
+   shares (Foundation's, Hypostasis's AppKit's, the first copy's) would re-point that class's methods at this copy's code
    and globals, under the program that already uses them. Such a category's class is cleared, which the runtime
    skips (as for a weak class that is missing); the copy's calls reach the program's copy of the same methods. */
 static void keep_own_categories(TlImage *im) {
@@ -1894,7 +1894,7 @@ static char ***rt__NSGetEnviron(void) {
     return p ? &p->envp : _NSGetEnviron();
 }
 
-/* Seatbelt: a program sandboxing "itself" here would sandbox the whole app (and Henge); iOS apps are sandboxed
+/* Seatbelt: a program sandboxing "itself" here would sandbox the whole app (and Hypostasis); iOS apps are sandboxed
    already and cannot change it. Every call succeeds and does nothing. */
 static int rt_sandbox_ok(void) {
     static int said;
@@ -2154,7 +2154,7 @@ static pid_t rt_audit_token_to_pid(audit_token_t token) {
 }
 
 /* A program's crash reporter (Breakpad, Crashpad) taking the task's exception ports would take every thread's
-   faults, Henge's included, and freeze the app writing its dump. The program's own threads may set theirs. */
+   faults, Hypostasis's included, and freeze the app writing its dump. The program's own threads may set theirs. */
 static kern_return_t rt_task_set_exception_ports(mach_port_t task, unsigned mask, mach_port_t port, int behavior, int flavor) {
     static int said;
     if (!said++) tl_log("the program asked for the app's exception ports (ignored)");
@@ -2323,7 +2323,7 @@ static int rt_pclose(FILE *f) {
     return pclose(f);
 }
 
-/* For the host's NSTask (Henge's AppKit): a tool answered here writes its output to out_fd and ends at once (0);
+/* For the host's NSTask (Hypostasis's AppKit): a tool answered here writes its output to out_fd and ends at once (0);
    a program of the app's own starts as a process inside (its pid); anything else is refused (-1). */
 pid_t tl_task_launch(const char *path, char *const argv[], int out_fd, const void *caller) {
     char out[256];

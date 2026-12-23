@@ -8,10 +8,10 @@ import VPhonePatchKit
 import VPhoneSign
 
 #if os(iOS)
-@_silgen_name("henge_ios_jit_yield_high_room")
-private func hengeIOSYieldHighRoom()
-@_silgen_name("henge_ios_jit_restore_high_room")
-private func hengeIOSRestoreHighRoom()
+@_silgen_name("hypostasis_ios_jit_yield_high_room")
+private func hypostasisIOSYieldHighRoom()
+@_silgen_name("hypostasis_ios_jit_restore_high_room")
+private func hypostasisIOSRestoreHighRoom()
 #endif
 
 /// Host-side JB system installation. The VM must be off: all writes go to its
@@ -2088,8 +2088,8 @@ public struct VPhoneCustomFirmwareInstaller {
         // with "system error 12" (ENOMEM). Give the hole back for this stretch;
         // the holds return before anything boots.
         #if os(iOS)
-        hengeIOSYieldHighRoom()
-        defer { hengeIOSRestoreHighRoom() }
+        hypostasisIOSYieldHighRoom()
+        defer { hypostasisIOSRestoreHighRoom() }
         #endif
         if on(cacheKey) {
             try probeGLES(cacheKey) {

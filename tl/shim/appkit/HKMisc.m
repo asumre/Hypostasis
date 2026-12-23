@@ -1,4 +1,4 @@
-/* Henge's AppKit, the rest of what a Mac app asks AppKit for: cursors, appearances, menus, pasteboards, the
+/* Hypostasis's AppKit, the rest of what a Mac app asks AppKit for: cursors, appearances, menus, pasteboards, the
    workspace and running applications, tracking areas, text input contexts, animation contexts and animations, the
    spell checker, controllers, and the panels and services iOS has no counterpart for (they answer as cancelled or
    empty). Pasteboards are in-process stores. */

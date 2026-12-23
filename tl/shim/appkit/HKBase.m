@@ -1,4 +1,4 @@
-/* The base of Henge's AppKit: a log, and the fallback that makes an unimplemented message say so once and answer
+/* The base of Hypostasis's AppKit: a log, and the fallback that makes an unimplemented message say so once and answer
    0 instead of raising (the program goes on; the log is the to-do list). */
 #import "HKShim.h"
 #import <objc/runtime.h>

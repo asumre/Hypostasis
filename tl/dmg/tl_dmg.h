@@ -1,5 +1,5 @@
-#ifndef HENGE_TL_DMG_H
-#define HENGE_TL_DMG_H
+#ifndef HYPOSTASIS_TL_DMG_H
+#define HYPOSTASIS_TL_DMG_H
 
 #include <stddef.h>
 #include <stdint.h>

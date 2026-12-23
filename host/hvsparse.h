@@ -1,5 +1,5 @@
-#ifndef HENGEVM_HVSPARSE_H
-#define HENGEVM_HVSPARSE_H
+#ifndef HYPOSTASISVM_HVSPARSE_H
+#define HYPOSTASISVM_HVSPARSE_H
 
 #include <stdint.h>
 

@@ -4,16 +4,16 @@
    changing, and nothing per frame.
 
    Why it exists: macOS on the phone looked pale. The probe showed the guest writes display-encoded values into its half-float surface and
-   Henge encoded them a second time (hv_half_mode 1). Mode 0, pass-through, is the fix. The probe stays so that if colours ever look wrong
+   Hypostasis encoded them a second time (hv_half_mode 1). Mode 0, pass-through, is the fix. The probe stays so that if colours ever look wrong
    again the log can say which stage is at fault instead of guessing. The stages it can tell apart:
      1. what the guest says about the display   (display page words, gamma table descriptor and, if it can be found, the table)
      2. what the guest writes                    (raw pixels of the displayed surface, "src", and a time series of its statistics)
-     3. what Henge does with it                  (the mode in force, and a self-check of the post-shader frame against the source)
+     3. what Hypostasis does with it                  (the mode in force, and a self-check of the post-shader frame against the source)
      4. what Metal hands Core Animation          (raw pixels of the drawable after the screen shader, "post")
      5. how the layer is set up                  (pixel format, colour space, EDR)
    A sixth stage lives outside this file: what the glass shows, from a screenshot of the phone.
 
-   Every line goes to stderr, so it lands in Documents/henge.log (authoritative; the syslog relay can stall) and in os_log. One event per line,
+   Every line goes to stderr, so it lands in Documents/hypostasis.log (authoritative; the syslog relay can stall) and in os_log. One event per line,
    key=value, greppable:   colorprobe: v=1 src=engine seq=17 t=93.412 event=metrics ...
    v is the schema version, seq counts lines, t is seconds since the probe started. Events:
      probe_start   settings of this run, incl. the colour mode

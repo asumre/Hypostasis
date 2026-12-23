@@ -14,10 +14,10 @@ METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -frame
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem \
         $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_shutdown
 
-all: $(TESTS) $(B)/hengevm $(B)/hengevm-ref $(B)/hvsparse
+all: $(TESTS) $(B)/hypostasisvm $(B)/hypostasisvm-ref $(B)/hvsparse
 
 # Mac-only test tool: the same machine with the CPU on Hypervisor.framework, for comparing runs.
-$(B)/hengevm-ref: host/hvf_ref.c host/hvf_ref.entitlements $(ENGINE) $(DEV)
+$(B)/hypostasisvm-ref: host/hvf_ref.c host/hvf_ref.entitlements $(ENGINE) $(DEV)
 	$(CC) $(CFLAGS) host/hvf_ref.c $(ENGINE) $(DEV) -framework Hypervisor $(METAL_LIBS) -o $@
 	codesign -s - -f --entitlements host/hvf_ref.entitlements $@
 
@@ -50,20 +50,20 @@ IDR_SRC = $(wildcard third_party/idevicerestore/src/*.c)
 RESTORE_OBJ = $(patsubst third_party/%.c,$(RB)/%.o,$(IRECV_SRC) $(MUXD_SRC) $(IDR_SRC))
 
 # The helper that runs inside macOS on a virtual Mac (share.c serves it to the guest).
-$(B)/henge-agent: tools/henge-agent.m
+$(B)/hypostasis-agent: tools/hypostasis-agent.m
 	@mkdir -p $(B)
 	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O2 -framework AppKit $< -o $@
 	codesign -f -s - $@
 
 # Compressed in the app: tools that sign an IPA would try to sign a bare Mach-O too.
-$(B)/henge-agent.gz: $(B)/henge-agent
+$(B)/hypostasis-agent.gz: $(B)/hypostasis-agent
 	gzip -9 -n -c $< > $@
 
 $(B)/share.o: host/share.c host/share.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(B)/hengevm: host/main.c $(ENGINE) $(DEV) $(B)/pvg_mac.o $(B)/net_slirp.o $(B)/mdns_proxy.o $(B)/dns_proxy.o $(B)/share.o $(B)/audio_mac.o $(B)/vm.o $(B)/snapshot.o $(B)/sep.o $(B)/usb_host.o $(B)/mac-restore/libhengerestore.a
-	$(CC) $(CFLAGS) host/main.c $(ENGINE) $(DEV) $(B)/pvg_mac.o $(B)/net_slirp.o $(B)/mdns_proxy.o $(B)/dns_proxy.o $(B)/share.o $(B)/audio_mac.o $(B)/vm.o $(B)/snapshot.o $(B)/sep.o $(B)/usb_host.o $(B)/mac-restore/libhengerestore.a -lz -lcompression -framework Foundation -framework CFNetwork -framework Security -framework SystemConfiguration -framework IOKit $(SLIRP_LIBS) -framework AudioToolbox -framework ParavirtualizedGraphics -framework Metal -framework IOSurface \
+$(B)/hypostasisvm: host/main.c $(ENGINE) $(DEV) $(B)/pvg_mac.o $(B)/net_slirp.o $(B)/mdns_proxy.o $(B)/dns_proxy.o $(B)/share.o $(B)/audio_mac.o $(B)/vm.o $(B)/snapshot.o $(B)/sep.o $(B)/usb_host.o $(B)/mac-restore/libhypostasisrestore.a
+	$(CC) $(CFLAGS) host/main.c $(ENGINE) $(DEV) $(B)/pvg_mac.o $(B)/net_slirp.o $(B)/mdns_proxy.o $(B)/dns_proxy.o $(B)/share.o $(B)/audio_mac.o $(B)/vm.o $(B)/snapshot.o $(B)/sep.o $(B)/usb_host.o $(B)/mac-restore/libhypostasisrestore.a -lz -lcompression -framework Foundation -framework CFNetwork -framework Security -framework SystemConfiguration -framework IOKit $(SLIRP_LIBS) -framework AudioToolbox -framework ParavirtualizedGraphics -framework Metal -framework IOSurface \
 	    -framework Foundation -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers -framework CoreFoundation \
 	    -framework AppKit -framework QuartzCore -o $@
 
@@ -95,8 +95,8 @@ $(B)/test_shutdown: tests/test_shutdown.c $(ENGINE)
 $(B)/test_dns_lifecycle: tests/test_dns_lifecycle.c $(B)/dns_proxy.o
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(B)/test_vm_lifecycle: tests/test_vm_lifecycle.c ios/Henge/Native/henge-vm.c $(ENGINE) $(DEV) $(B)/vm.o $(B)/snapshot.o $(B)/sep.o $(B)/audio_mac.o $(B)/net_slirp.o $(B)/mdns_proxy.o $(B)/dns_proxy.o $(B)/share.o $(B)/usb_host.o
-	$(CC) $(CFLAGS) -Iios/Henge/Native $^ $(SLIRP_LIBS) $(METAL_LIBS) -framework AudioToolbox -lcompression -o $@
+$(B)/test_vm_lifecycle: tests/test_vm_lifecycle.c ios/Hypostasis/Native/hypostasis-vm.c $(ENGINE) $(DEV) $(B)/vm.o $(B)/snapshot.o $(B)/sep.o $(B)/audio_mac.o $(B)/net_slirp.o $(B)/mdns_proxy.o $(B)/dns_proxy.o $(B)/share.o $(B)/usb_host.o
+	$(CC) $(CFLAGS) -Iios/Hypostasis/Native $^ $(SLIRP_LIBS) $(METAL_LIBS) -framework AudioToolbox -lcompression -o $@
 
 test-vm-lifecycle: $(B)/test_vm_lifecycle
 	$(B)/test_vm_lifecycle
@@ -128,11 +128,14 @@ clean:
 
 .PHONY: all test clean
 
-# ---- iOS: the engine as a static library for the Henge app (ios/) ----
-# make ios-lib -> build/ios/libhengevm.a. Networking links the arm64 iOS builds
+# ---- iOS: the engine as a static library for the Hypostasis app (ios/) ----
+# make ios-lib -> build/ios/libhypostasisvm.a. Networking links the arm64 iOS builds
 # of libslirp and glib from Husk's sysroot (scripts there make them); see ios/README.md.
-IOS_SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
-IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isysroot $(IOS_SDK)
+IOS_MIN_VER ?= 17.0
+IOS_SDK ?= $(shell xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)
+IOS_CC ?= xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=$(IOS_MIN_VER) -isysroot $(IOS_SDK)
+IOS_AR ?= xcrun --sdk iphoneos ar
+IOS_LIBTOOL ?= $(shell command -v xcrun >/dev/null 2>&1 && echo "xcrun --sdk iphoneos libtool -static" || echo "$(IOS_AR) rcs")
 # ios/deps/include/slirp first when it holds libslirp's headers (they are all the engine takes from there).
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp
@@ -153,13 +156,13 @@ $(IB)/devices/pvg_metal.o: devices/pvg_metal.m devices/*.h core/*.h host/*.h
 $(IB)/host/enter.o: host/enter.S
 	@mkdir -p $(dir $@)
 	$(IOS_CC) -c $< -o $@
-$(IB)/libhengevm.a: $(IOS_OBJ)
+$(IB)/libhypostasisvm.a: $(IOS_OBJ)
 	rm -f $@
-	xcrun --sdk iphoneos libtool -static -o $@ $(IOS_OBJ)
+	$(IOS_LIBTOOL) -o $@ $(IOS_OBJ) 2>/dev/null || $(IOS_AR) rcs $@ $(IOS_OBJ)
 # The translation layer (tl/) for the app's experimental Mac apps: its loader and disk-image reader, not the toy AppKit.
 TL_SRC = tl/loader/tl_loader.c tl/loader/tl_bundle.m tl/loader/tl_stubs.m tl/loader/tl_tlv.S tl/dmg/udif.c tl/dmg/volume.c tl/dmg/hfsplus.c tl/dmg/apfs.c tl/dmg/appinfo.c
 TL_IOS_OBJ = $(patsubst %,$(IB)/%.o,$(TL_SRC))
-# Henge's AppKit, for Mac apps with windows, and the table of its C symbols (made from these objects).
+# Hypostasis's AppKit, for Mac apps with windows, and the table of its C symbols (made from these objects).
 TL_SHIM = $(wildcard tl/shim/appkit/*.m)
 TL_SHIM_IOS_OBJ = $(patsubst %,$(IB)/%.o,$(TL_SHIM))
 $(IB)/tl/%.o: tl/% tl/loader/*.h tl/dmg/*.h tl/shim/appkit/*.h
@@ -170,22 +173,22 @@ $(IB)/tl/shim/hk_symbols.c: $(TL_SHIM_IOS_OBJ) tl/shim/tools/hk_symbols.sh
 	sh tl/shim/tools/hk_symbols.sh $@ $(TL_SHIM_IOS_OBJ)
 $(IB)/tl/shim/hk_symbols.o: $(IB)/tl/shim/hk_symbols.c
 	$(IOS_CC) -c $< -o $@
-$(IB)/libhengetl.a: $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
+$(IB)/libhypostasistl.a: $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
 	rm -f $@
-	xcrun --sdk iphoneos libtool -static -o $@ $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
-ios-lib: $(IB)/libhengevm.a $(IB)/libhengetl.a
+	$(IOS_LIBTOOL) -o $@ $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o 2>/dev/null || $(IOS_AR) rcs $@ $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
+ios-lib: $(IB)/libhypostasisvm.a $(IB)/libhypostasistl.a
 .PHONY: ios-lib
 
-# The app's glue to it (ios/Henge/Native/henge-tl.c) on the Mac: import a disk image, describe what it holds, run a program.
-$(B)/test_tl_glue: tests/test_tl_glue.c ios/Henge/Native/henge-tl.c $(TL_SRC) host/jit_region.c | $(B)
-	$(CC) $(CFLAGS) -fblocks -Iios/Henge/Native tests/test_tl_glue.c ios/Henge/Native/henge-tl.c $(filter-out %.m,$(TL_SRC)) host/jit_region.c \
+# The app's glue to it (ios/Hypostasis/Native/hypostasis-tl.c) on the Mac: import a disk image, describe what it holds, run a program.
+$(B)/test_tl_glue: tests/test_tl_glue.c ios/Hypostasis/Native/hypostasis-tl.c $(TL_SRC) host/jit_region.c | $(B)
+	$(CC) $(CFLAGS) -fblocks -Iios/Hypostasis/Native tests/test_tl_glue.c ios/Hypostasis/Native/hypostasis-tl.c $(filter-out %.m,$(TL_SRC)) host/jit_region.c \
 	  -x objective-c -fobjc-arc tl/loader/tl_bundle.m tl/loader/tl_stubs.m -framework Foundation -lz -lbz2 -lcompression -o $@
-# The glue for Mac apps with windows (ios/Henge/Native/henge-tl-app.m) on the Mac, against Henge's AppKit as tl/
+# The glue for Mac apps with windows (ios/Hypostasis/Native/hypostasis-tl-app.m) on the Mac, against Hypostasis's AppKit as tl/
 # builds it: test_tl_app APP SNAPDIR [SECONDS] runs the app and draws its windows to PNG files.
-$(B)/test_tl_app: tests/test_tl_app.m ios/Henge/Native/henge-tl-app.m ios/Henge/Native/henge-tl.c $(TL_SRC) host/jit_region.c tl/shim/appkit/*.m tl/shim/appkit/*.h | $(B)
+$(B)/test_tl_app: tests/test_tl_app.m ios/Hypostasis/Native/hypostasis-tl-app.m ios/Hypostasis/Native/hypostasis-tl.c $(TL_SRC) host/jit_region.c tl/shim/appkit/*.m tl/shim/appkit/*.h | $(B)
 	$(MAKE) -C tl build/tlios
-	$(CC) $(CFLAGS) -fblocks -Iios/Henge/Native tests/test_tl_app.m -x objective-c -fobjc-arc ios/Henge/Native/henge-tl-app.m -x none \
-	  ios/Henge/Native/henge-tl.c $(filter-out %.m,$(TL_SRC)) host/jit_region.c -x objective-c -fobjc-arc tl/loader/tl_bundle.m tl/loader/tl_stubs.m -x none \
+	$(CC) $(CFLAGS) -fblocks -Iios/Hypostasis/Native tests/test_tl_app.m -x objective-c -fobjc-arc ios/Hypostasis/Native/hypostasis-tl-app.m -x none \
+	  ios/Hypostasis/Native/hypostasis-tl.c $(filter-out %.m,$(TL_SRC)) host/jit_region.c -x objective-c -fobjc-arc tl/loader/tl_bundle.m tl/loader/tl_stubs.m -x none \
 	  tl/build/shim/*.o tl/build/shim/hk_symbols.c -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics \
 	  -framework CoreText -framework ImageIO -framework IOSurface -framework CoreVideo -framework UniformTypeIdentifiers \
 	  -lz -lbz2 -lcompression -o $@
@@ -198,7 +201,7 @@ $(B)/tl-samples.dmg: tests/tl/exit3.c tl/tests/hello.c tl/tests/fnd.m tl/tests/s
 	cp tl/build/swifty "$(B)/tl-samples/Swift sample"
 	cp tl/build/cxx "$(B)/tl-samples/C++ sample"
 	ditto tl/build/FW.app "$(B)/tl-samples/Framework sample.app"
-	hdiutil create -quiet -srcfolder $(B)/tl-samples -volname "Henge Samples" -fs HFS+ -format UDZO $@
+	hdiutil create -quiet -srcfolder $(B)/tl-samples -volname "Hypostasis Samples" -fs HFS+ -format UDZO $@
 	xattr -c $@ # codesign refuses an app holding a file with Finder information
 
 $(B)/tl-exit3: tests/tl/exit3.c | $(B)
@@ -210,7 +213,7 @@ test-tl-glue: $(B)/test_tl_glue $(B)/tl-exit3
 .PHONY: test-tl-glue
 
 # The restore stack, built from the same sources and with the same stand-ins as iOS.
-$(B)/mac-restore/libhengerestore.a: tools/build_ios_restore.sh host/libusb_shim.c host/install.c host/curl_shim.m $(wildcard third_party/*/src/*.c) $(wildcard third_party/libirecovery/src/*.c)
+$(B)/mac-restore/libhypostasisrestore.a: tools/build_ios_restore.sh host/libusb_shim.c host/install.c host/curl_shim.m $(wildcard third_party/*/src/*.c) $(wildcard third_party/libirecovery/src/*.c)
 	nice -n 10 tools/build_ios_restore.sh mac
 
 # The installer: libirecovery, usbmuxd and idevicerestore (third_party, vendored
@@ -220,13 +223,13 @@ $(B)/mac-restore/libhengerestore.a: tools/build_ios_restore.sh host/libusb_shim.
 # libtatsu, libplist, libzip).
 $(RB)/libirecovery/%.o: third_party/libirecovery/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(RESTORE_CFLAGS) -DPACKAGE_VERSION='"1.3.1-henge"' -c $< -o $@
+	$(CC) $(RESTORE_CFLAGS) -DPACKAGE_VERSION='"1.3.1-hypostasis"' -c $< -o $@
 $(RB)/usbmuxd/%.o: third_party/usbmuxd/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(RESTORE_CFLAGS) -DPACKAGE_NAME='"usbmuxd"' -DPACKAGE_VERSION='"1.1.1-henge"' -Dmain=usbmuxd_main -Dlog_level=usbmuxd_log_level -c $< -o $@
+	$(CC) $(RESTORE_CFLAGS) -DPACKAGE_NAME='"usbmuxd"' -DPACKAGE_VERSION='"1.1.1-hypostasis"' -Dmain=usbmuxd_main -Dlog_level=usbmuxd_log_level -c $< -o $@
 $(RB)/idevicerestore/%.o: third_party/idevicerestore/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(RESTORE_CFLAGS) -Ithird_party/idevicerestore/src -DIDEVICERESTORE_NOMAIN -DPACKAGE_NAME='"idevicerestore"' -DPACKAGE_VERSION='"1.0.0-henge"' -c $< -o $@
+	$(CC) $(RESTORE_CFLAGS) -Ithird_party/idevicerestore/src -DIDEVICERESTORE_NOMAIN -DPACKAGE_NAME='"idevicerestore"' -DPACKAGE_VERSION='"1.0.0-hypostasis"' -c $< -o $@
 $(B)/libusb_shim.o: host/libusb_shim.c host/*.h devices/*.h | $(B)
 	$(CC) $(CFLAGS) -Ithird_party -c $< -o $@
 $(B)/install.o: host/install.c host/*.h devices/*.h | $(B)
@@ -235,19 +238,19 @@ restore-objs: $(RESTORE_OBJ)
 .PHONY: restore-objs
 
 # Session-owned display routing, independent of JIT, Metal and a connected monitor.
-$(B)/test_display_targets: ios/Henge/DisplayTargetSelection.swift tests/test_display_targets.swift | $(B)
+$(B)/test_display_targets: ios/Hypostasis/DisplayTargetSelection.swift tests/test_display_targets.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
 # The router's hand-off to the engine, with the engine call recorded instead of made.
-$(B)/test_display_router: ios/Henge/DisplayRouter.swift ios/Henge/DisplayTargetSelection.swift tests/test_display_router.swift tests/display_engine_stub.h | $(B)
+$(B)/test_display_router: ios/Hypostasis/DisplayRouter.swift ios/Hypostasis/DisplayTargetSelection.swift tests/test_display_router.swift tests/display_engine_stub.h | $(B)
 	xcrun --sdk macosx swiftc -import-objc-header tests/display_engine_stub.h $(filter %.swift,$^) -o $@
 
 # Which external screen shows the Mac before iOS 27, for any order of session and plug events.
-$(B)/test_external_screen_plan: ios/Henge/ExternalScreenPlan.swift tests/test_external_screen_plan.swift | $(B)
+$(B)/test_external_screen_plan: ios/Hypostasis/ExternalScreenPlan.swift tests/test_external_screen_plan.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
 # The glue: fake screens and a real router, to check what each screen is told and what the engine draws.
-$(B)/test_legacy_external_display: ios/Henge/LegacyExternalDisplay.swift ios/Henge/ExternalScreenPlan.swift ios/Henge/MacPresentation.swift ios/Henge/DisplayRouter.swift ios/Henge/DisplayTargetSelection.swift tests/test_legacy_external_display.swift tests/display_engine_stub.h | $(B)
+$(B)/test_legacy_external_display: ios/Hypostasis/LegacyExternalDisplay.swift ios/Hypostasis/ExternalScreenPlan.swift ios/Hypostasis/MacPresentation.swift ios/Hypostasis/DisplayRouter.swift ios/Hypostasis/DisplayTargetSelection.swift tests/test_legacy_external_display.swift tests/display_engine_stub.h | $(B)
 	xcrun --sdk macosx swiftc -import-objc-header tests/display_engine_stub.h $(filter %.swift,$^) -o $@
 
 # Info.plist must declare the external display scene role with ExternalDisplaySceneDelegate, or iOS 17-26 never offer the display.
@@ -259,11 +262,11 @@ test-display-routing: $(B)/test_display_targets $(B)/test_display_router $(B)/te
 	$(B)/test_display_router
 	$(B)/test_external_screen_plan
 	$(B)/test_legacy_external_display
-	$(B)/test_scene_manifest ios/Henge/Info.plist ios/Henge/ExternalDisplaySceneDelegate.swift
+	$(B)/test_scene_manifest ios/Hypostasis/Info.plist ios/Hypostasis/ExternalDisplaySceneDelegate.swift
 .PHONY: test-display-routing
 
 # What the JIT setup tells the user and when it retries by itself, for each kind of network path and helper error.
-$(B)/test_jit_advice: ios/Henge/JIT/JITNetworkAdvice.swift tests/test_jit_advice.swift | $(B)
+$(B)/test_jit_advice: ios/Hypostasis/JIT/JITNetworkAdvice.swift tests/test_jit_advice.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
 test-jit-advice: $(B)/test_jit_advice
@@ -271,9 +274,9 @@ test-jit-advice: $(B)/test_jit_advice
 .PHONY: test-jit-advice
 
 # iOS as a cloudOS/vphone guest: the registry, the phone viewport and the touch edge.
-$(B)/test_siliconshift: ios/Henge/SiliconShift.swift tests/test_siliconshift.swift | $(B)
+$(B)/test_hypostasis: ios/Hypostasis/Hypostasis.swift tests/test_hypostasis.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
 
-test-siliconshift: $(B)/test_siliconshift
-	$(B)/test_siliconshift
-.PHONY: test-siliconshift
+test-hypostasis: $(B)/test_hypostasis
+	$(B)/test_hypostasis
+.PHONY: test-hypostasis

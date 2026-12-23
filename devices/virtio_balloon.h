@@ -1,5 +1,5 @@
-#ifndef HENGEVM_VIRTIO_BALLOON_H
-#define HENGEVM_VIRTIO_BALLOON_H
+#ifndef HYPOSTASISVM_VIRTIO_BALLOON_H
+#define HYPOSTASISVM_VIRTIO_BALLOON_H
 
 #include <stdint.h>
 
@@ -7,7 +7,7 @@
 
 /* virtio memory balloon (device type 5), which macOS drives with AppleVirtIOBalloon. The host asks for a
    number of pages; the guest's kernel takes that many from its own free memory (dropping caches if it must)
-   and says which; their host pages go back to the OS. Guest RAM is real memory on the phone, outside Henge's
+   and says which; their host pages go back to the OS. Guest RAM is real memory on the phone, outside Hypostasis's
    footprint, so this is the one way to get it back from a running Mac when iOS runs short.
    Pages are 4 KB in the protocol (num_pages, actual and the page numbers), 16 KB on the host: a host page is
    given back once all four of its quarters are in the balloon. */

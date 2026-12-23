@@ -1,4 +1,4 @@
-# Henge's translation layer for Mac apps: the loader and its tests (Mac).
+# Hypostasis's translation layer for Mac apps: the loader and its tests (Mac).
 # make -C tl test: each test program runs natively and through the loader, and the two outputs must match.
 B = build
 # These are Mac binaries. Xcode's iOS build exports SDKROOT as the iPhoneOS SDK,
@@ -25,7 +25,7 @@ $(B)/tlrun: tools/tlrun.c $(LOADER) loader/tl_loader.h | $(B)
 $(B)/tlrun-mini: tools/tlrun.c $(LOADER) loader/tl_loader.h shim/appkit_mini.m shim/appkit_mini.h | $(B)
 	$(CC) $(CFLAGS) -fobjc-arc -DTL_APPKIT_MINI tools/tlrun.c $(LOADER) shim/appkit_mini.m -framework Foundation -framework CoreText -framework CoreGraphics -framework ImageIO -o $@
 
-# Henge's AppKit (shim/appkit) and tlios, which runs a Mac app the way it would run on iOS (see tools/tlios.m).
+# Hypostasis's AppKit (shim/appkit) and tlios, which runs a Mac app the way it would run on iOS (see tools/tlios.m).
 SHIM = $(wildcard shim/appkit/*.m)
 SHIM_OBJ = $(patsubst shim/appkit/%.m,$(B)/shim/%.o,$(SHIM))
 $(B)/shim/%.o: shim/appkit/%.m shim/appkit/HKShim.h | $(B)
@@ -59,7 +59,7 @@ $(B)/FW.app/Contents/MacOS/fwapp: tests/fwapp.m tests/fw.m | $(B)
 	mkdir -p $(B)/FW.app/Contents/MacOS $(B)/FW.app/Contents/Frameworks
 	$(CC) $(GUEST) -O1 -fobjc-arc -dynamiclib -install_name @rpath/libtlfw.dylib -framework Foundation tests/fw.m -o $(B)/FW.app/Contents/Frameworks/libtlfw.dylib
 	$(CC) $(GUEST) -O1 -fobjc-arc -framework Foundation -rpath @executable_path/../Frameworks tests/fwapp.m $(B)/FW.app/Contents/Frameworks/libtlfw.dylib -o $@
-	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>fwapp</string><key>CFBundleIdentifier</key><string>dev.henge.tl.fwapp</string><key>CFBundleName</key><string>FW</string><key>LSMinimumSystemVersion</key><string>13.0</string></dict></plist>\n' > $(B)/FW.app/Contents/Info.plist
+	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>fwapp</string><key>CFBundleIdentifier</key><string>dev.hypostasis.tl.fwapp</string><key>CFBundleName</key><string>FW</string><key>LSMinimumSystemVersion</key><string>13.0</string></dict></plist>\n' > $(B)/FW.app/Contents/Info.plist
 
 # Window apps, for sizing what iOS lacks (they cannot be proven on the Mac, where AppKit is real).
 SWIFTUI_APP = $(B)/HelloSwiftUI.app/Contents/MacOS/HelloSwiftUI
@@ -68,11 +68,11 @@ apps: $(SWIFTUI_APP) $(APPKIT_APP)
 $(SWIFTUI_APP): tests/apps/HelloSwiftUI.swift | $(B)
 	mkdir -p $(B)/HelloSwiftUI.app/Contents/MacOS
 	$(SWIFTC) -target arm64-apple-macos14 -O -parse-as-library $< -o $@
-	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>HelloSwiftUI</string><key>CFBundleIdentifier</key><string>dev.henge.tl.swiftui</string><key>CFBundleName</key><string>HelloSwiftUI</string><key>LSMinimumSystemVersion</key><string>14.0</string></dict></plist>\n' > $(B)/HelloSwiftUI.app/Contents/Info.plist
+	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>HelloSwiftUI</string><key>CFBundleIdentifier</key><string>dev.hypostasis.tl.swiftui</string><key>CFBundleName</key><string>HelloSwiftUI</string><key>LSMinimumSystemVersion</key><string>14.0</string></dict></plist>\n' > $(B)/HelloSwiftUI.app/Contents/Info.plist
 $(APPKIT_APP): tests/apps/HelloAppKit.m | $(B)
 	mkdir -p $(B)/HelloAppKit.app/Contents/MacOS
 	$(CC) $(GUEST) -O1 -fobjc-arc -framework Cocoa $< -o $@
-	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>HelloAppKit</string><key>CFBundleIdentifier</key><string>dev.henge.tl.appkit</string><key>CFBundleName</key><string>HelloAppKit</string><key>LSMinimumSystemVersion</key><string>13.0</string></dict></plist>\n' > $(B)/HelloAppKit.app/Contents/Info.plist
+	printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>HelloAppKit</string><key>CFBundleIdentifier</key><string>dev.hypostasis.tl.appkit</string><key>CFBundleName</key><string>HelloAppKit</string><key>LSMinimumSystemVersion</key><string>13.0</string></dict></plist>\n' > $(B)/HelloAppKit.app/Contents/Info.plist
 
 # Disk images made here with hdiutil (HFS+ and APFS, four codecs), read back by tldmg and compared with their source folder.
 test-dmg: all
@@ -110,8 +110,8 @@ IOS_CC = xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -O2 -Wall -Wextr
 ios-lib: | $(B)
 	mkdir -p $(B)/ios
 	for f in $(LOADER) $(DMG) shim/appkit_mini.m; do $(IOS_CC) -fobjc-arc -c $$f -o $(B)/ios/$$(basename $$f).o || exit 1; done
-	xcrun --sdk iphoneos libtool -static -o $(B)/ios/libhengetl.a $(B)/ios/*.o
-	@echo "ok   $(B)/ios/libhengetl.a"
+	xcrun --sdk iphoneos libtool -static -o $(B)/ios/libhypostasistl.a $(B)/ios/*.o
+	@echo "ok   $(B)/ios/libhypostasistl.a"
 
 clean:
 	rm -rf $(B)

@@ -1,4 +1,4 @@
-/* What Henge's AppKit answers for a symbol a program imports from a Mac-only library (or a Mac-only symbol of a
+/* What Hypostasis's AppKit answers for a symbol a program imports from a Mac-only library (or a Mac-only symbol of a
    library iOS has): its classes, C functions and constants, from the generated table of this image's own symbols (iOS
    has classes of its own named NSColor and NSFont, so never by name); then, by name, the classes UIFoundation has on
    both systems (NSParagraphStyle, NSShadow...), never one from a Mac-only library loaded in the Mac test runner. */
@@ -54,7 +54,7 @@ static Class own_class(const char *name) {
 Class tl_missing_class_by_name(const char *name); /* tl/loader/tl_stubs.m */
 static void *hk_objc_getClass(const char *name) {
     Class own = own_class(name);
-    if (own && getenv("HK_LOG_BYNAME")) hk_log("objc_getClass(%s): Henge's", name);
+    if (own && getenv("HK_LOG_BYNAME")) hk_log("objc_getClass(%s): Hypostasis's", name);
     Class c = own ?: objc_getClass(name);
     if (!c && (c = tl_missing_class_by_name(name))) hk_log("objc_getClass(%s): a stand-in (not on this system)", name);
     return (__bridge void *)c;
@@ -80,7 +80,7 @@ void *hk_lookup(const char *install_name, const char *symbol) {
         if (!strcmp(symbol, by_name[i].name)) return tl_binding_links_appkit_classes() ? NULL : by_name[i].fn;
     void *own = own_symbol(symbol); /* this image's own definitions first, classes included */
     if (own) return own;
-    /* Foundation's NSTask would start real processes: the app gets Henge's (HKTask.m). */
+    /* Foundation's NSTask would start real processes: the app gets Hypostasis's (HKTask.m). */
     if (!strcmp(symbol, "_OBJC_CLASS_$_NSTask")) return (__bridge void *)objc_getClass("HKTask");
     if (!strcmp(symbol, "_OBJC_METACLASS_$_NSTask")) return (__bridge void *)object_getClass(objc_getClass("HKTask"));
     /* MediaPlayer's centers when the process has no MediaPlayer (HKPrivate.m). */

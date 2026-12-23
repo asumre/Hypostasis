@@ -1,6 +1,6 @@
 /* The application's main nib (Info.plist's NSMainNibFile), as far as apps that build their windows in code need it:
    the object the nib makes the application's delegate. AppKit's NSApplicationMain loads that nib before the run loop
-   starts; Henge's (HKCore.m) loads none, so when the application is about to finish launching without a delegate,
+   starts; Hypostasis's (HKCore.m) loads none, so when the application is about to finish launching without a delegate,
    this reads the compiled nib (a NIBArchive) for the "delegate" outlet of the file's owner (the application), makes
    that object (a custom class of the app's, by name) and makes it the delegate. setDelegate: subscribes it to the
    launch notifications that follow (applicationDidFinishLaunching:...). Menus and windows in the nib are not made.

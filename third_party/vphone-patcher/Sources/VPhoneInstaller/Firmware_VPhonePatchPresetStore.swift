@@ -302,7 +302,7 @@ public enum VPhonePatchPresetStore {
     }
 
     /// The preset with this identifier, or nil.
-    /// A bundle preset wins. SiliconShift's own presets, including
+    /// A bundle preset wins. Hypostasis's own presets, including
     /// `watchos-monolith`, stay available when the bundle does not ship them.
     public static func preset(named identifier: String) -> VPhonePatchPreset? {
         availablePresets().first { $0.identifier == identifier }

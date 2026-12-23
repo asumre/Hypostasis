@@ -1,7 +1,7 @@
-/* NSTask for a Mac app inside Henge. iOS starts no processes, and a Mac test run must not start real ones either
+/* NSTask for a Mac app inside Hypostasis. iOS starts no processes, and a Mac test run must not start real ones either
    (Foundation's own NSTask spawns past the loader's hooks), so the app's tasks go through the loader
    (tl_task_launch): a system tool answered there (sw_vers, uname) writes its output to the task's standard output
-   and ends at once; a program of the app's own starts as a process inside Henge; anything else ends at once with
+   and ends at once; a program of the app's own starts as a process inside Hypostasis; anything else ends at once with
    status 127, as a missing program would, and launchAndReturnError: says so. Bound in place of Foundation's NSTask
    (HKLookup.m maps NSTask's class symbols to HKTask). */
 #import "HKShim.h"
@@ -80,7 +80,7 @@ static int fd_of(id stream) {
     [self hk_end:pid == 0 ? 0 : 127];
     if (pid < 0 && error)
         *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadNoPermissionError
-                                 userInfo:@{NSLocalizedDescriptionKey : @"Henge runs no other programs (as on iOS)"}];
+                                 userInfo:@{NSLocalizedDescriptionKey : @"Hypostasis runs no other programs (as on iOS)"}];
     return pid >= 0;
 }
 

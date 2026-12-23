@@ -1,4 +1,4 @@
-/* tlios: runs a Mac app through Henge's loader on this Mac the way it would run on iOS: Henge's AppKit
+/* tlios: runs a Mac app through Hypostasis's loader on this Mac the way it would run on iOS: Hypostasis's AppKit
    (tl/shim/appkit) instead of the real one (which never loads here), every library and symbol iOS lacks refused
    (a deny list from tl_ios_gap.py --deny), no other processes, missing symbols soft. What it shows is drawn into
    PNG files, and input comes from a FIFO, since this process has no window server connection of its own.
@@ -79,7 +79,7 @@ static const char *map_name(const char *name, char *buf, size_t len) {
 
 static void *shim_lookup(const char *install_name, const char *symbol) {
     @autoreleasepool {
-        /* Finding classes by name goes through Henge's AppKit wherever it is imported from (as on iOS). */
+        /* Finding classes by name goes through Hypostasis's AppKit wherever it is imported from (as on iOS). */
         if (!strcmp(symbol, "_objc_getClass") || !strcmp(symbol, "_objc_lookUpClass") || !strcmp(symbol, "_objc_getRequiredClass") ||
             !strcmp(symbol, "_objc_getMetaClass") || !strcmp(symbol, "_NSClassFromString")) {
             const char *skip = getenv("TLIOS_NO_BYNAME"); /* a test switch: names not to route */
@@ -96,7 +96,7 @@ static void *shim_lookup(const char *install_name, const char *symbol) {
             if (lib_denied(install_name) || alias) return hk_lookup(install_name, symbol);
             return NULL;
         }
-        /* No library named (dlsym with RTLD_DEFAULT): Henge's AppKit first for anything it defines. */
+        /* No library named (dlsym with RTLD_DEFAULT): Hypostasis's AppKit first for anything it defines. */
         return hk_lookup("", symbol);
     }
 }

@@ -1,4 +1,4 @@
-/* Henge's AppKit, drawing: color spaces and colors, fonts, images and bitmap representations, graphics contexts and
+/* Hypostasis's AppKit, drawing: color spaces and colors, fonts, images and bitmap representations, graphics contexts and
    Bézier paths, over CoreGraphics, CoreText and ImageIO.
 
    Fonts are CoreText's objects, as on the Mac where NSFont is toll-free bridged with CTFontRef: NSFont's class

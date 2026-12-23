@@ -20,7 +20,7 @@ int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly) {
     /* One writer per image: a second emulator (or vphone, which takes the same lock) on a disk in use
        interleaves two file systems' writes and wrecks it. */
     if (!readonly && flock(d->fd, LOCK_EX | LOCK_NB) != 0) {
-        fprintf(stderr, "hengevm: %s is in use by another virtual machine\n", path);
+        fprintf(stderr, "hypostasisvm: %s is in use by another virtual machine\n", path);
         close(d->fd);
         d->fd = -1;
         return -1;
@@ -57,7 +57,7 @@ void hv_disk_close(HvDisk *d) {
 
 int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
     if (off > d->size || len > d->size - off) {
-        fprintf(stderr, "hengevm: disk read past the end: %llu+%llu of %llu\n", (unsigned long long)off, (unsigned long long)len, (unsigned long long)d->size);
+        fprintf(stderr, "hypostasisvm: disk read past the end: %llu+%llu of %llu\n", (unsigned long long)off, (unsigned long long)len, (unsigned long long)d->size);
         return -1;
     }
     uint8_t *p = buf;
@@ -66,7 +66,7 @@ int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
         ssize_t n = pread(d->fd, p, count, (off_t)(d->offset + off));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
-            fprintf(stderr, "hengevm: disk read failed at %llu (%zu bytes): %s\n", (unsigned long long)off, count, n ? strerror(errno) : "end of file");
+            fprintf(stderr, "hypostasisvm: disk read failed at %llu (%zu bytes): %s\n", (unsigned long long)off, count, n ? strerror(errno) : "end of file");
             return -1;
         }
         p += n;

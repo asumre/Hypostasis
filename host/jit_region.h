@@ -1,5 +1,5 @@
-#ifndef HENGEVM_JIT_REGION_H
-#define HENGEVM_JIT_REGION_H
+#ifndef HYPOSTASISVM_JIT_REGION_H
+#define HYPOSTASISVM_JIT_REGION_H
 
 #include <stddef.h>
 #include <stdint.h>

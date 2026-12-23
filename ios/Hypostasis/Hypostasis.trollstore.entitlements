@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- TrollStore Lite / Dopamine profile for iPhone 11 Pro (A13, iOS 17.6.1).
+	     Strips dynamic-codesigning (banned by PPL on A12+ TrollStore installs).
+	     JIT is granted via Dopamine ("Allow JIT in Apps") or StikDebug. -->
+	<key>get-task-allow</key>
+	<true/>
+	<!-- Request extra Jetsam headroom above the default ~1.4–2.0 GB limit on 4 GB devices. -->
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+	<!-- Needed so guest RAM + dual-mapped JIT region fit inside the virtual address space. -->
+	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+	<true/>
+</dict>
+</plist>

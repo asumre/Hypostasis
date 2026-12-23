@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Line up the test page's swatches across the pipeline.   python3 -I swatches.py PULL_DIR [--shot IMG.png --shot-scale S]
 
-For each swatch of testpage/index.html found in a capture (the guest's half-float picture "src", and "post", the bytes Henge hands
+For each swatch of testpage/index.html found in a capture (the guest's half-float picture "src", and "post", the bytes Hypostasis hands
 Core Animation), print: the CSS value it was asked to be, the half-float value the guest wrote, that value as sRGB bytes, and the post
 bytes. With --shot (a screenshot of the phone), also the pixel values the screenshot holds at the same place.
 Swatches are found as flat single-colour rectangles in row-major order; the page's black swatch cannot be told from its background."""
@@ -87,7 +87,7 @@ def main():
         print(f"{r:7.4f} {g:7.4f} {b:7.4f}   {a[0]:6.2f},{a[1]:6.2f},{a[2]:6.2f}   {e[0]:6.2f},{e[1]:6.2f},{e[2]:6.2f}   {p[2]:3d},{p[1]:3d},{p[0]:3d}   "
               f"{'whole bytes as written (gamma-encoded)' if g_ok and not l_ok else 'whole after sRGB-encode (linear)' if l_ok and not g_ok else 'inconclusive'}")
     print(f"\n{n} distinct mid-range colours: {gamma_hits} are whole bytes as written (gamma-encoded), {linear_hits} are whole only after an sRGB encode (linear)")
-    print(f"what Henge did to them: {post_pass} swatches came out unchanged (pass-through), {post_enc} came out sRGB-encoded"
+    print(f"what Hypostasis did to them: {post_pass} swatches came out unchanged (pass-through), {post_enc} came out sRGB-encoded"
           f"{'  (pointer-covered swatches excluded by tolerance)' if post_pass + post_enc < n else ''}")
     print("-> the half-float surface holds DISPLAY-ENCODED values; the screen_linear shader encodes them a second time (too light, paler)"
           if gamma_hits > linear_hits else

@@ -1,5 +1,5 @@
-#ifndef HENGEVM_VMAPPLE_H
-#define HENGEVM_VMAPPLE_H
+#ifndef HYPOSTASISVM_VMAPPLE_H
+#define HYPOSTASISVM_VMAPPLE_H
 
 #include <stdint.h>
 

@@ -12,7 +12,7 @@ static int g_for_everyone;
 void tl_main_bundle_for_everyone(void) { g_for_everyone = 1; }
 
 /* The app's own code asking (objc_msgSend tail-calls this, so the return address is the caller's) gets the app's
-   bundle; anything else, the host included (Henge reads its own resources and build all launch), the host's. */
+   bundle; anything else, the host included (Hypostasis reads its own resources and build all launch), the host's. */
 static NSBundle *main_bundle(id self, SEL _cmd) {
     void *caller = __builtin_return_address(0);
     int ns = tl_ns_of_address(caller);

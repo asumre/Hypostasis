@@ -1,4 +1,4 @@
-/* Henge's AppKit, the C constants and functions a program imports from AppKit (as opposed to its classes). String
+/* Hypostasis's AppKit, the C constants and functions a program imports from AppKit (as opposed to its classes). String
    constants carry the values AppKit's own have (read from the real AppKit), since programs and the system compare
    them by value: attribute names, UTIs, AX strings... */
 #import "HKShim.h"

@@ -304,7 +304,7 @@ static int control(HvUsbx *x, int d, const uint8_t setup[8], uint8_t *out, int m
     } else if ((type & 0x60) == 0x20 || (type & 0x9c) == 0) {
         return 0; /* class requests left, SET_FEATURE/CLEAR_FEATURE, SET_INTERFACE: accepted */
     } else {
-        if (x->m->log) fprintf(stderr, "hengevm: usbx: dev %d unhandled request %02x %02x value %04x\n", d, type, req, value);
+        if (x->m->log) fprintf(stderr, "hypostasisvm: usbx: dev %d unhandled request %02x %02x value %04x\n", d, type, req, value);
         return -1;
     }
     if (len > max) len = max;

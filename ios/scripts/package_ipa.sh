@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Builds Henge for iOS and writes ~/Desktop/Henge.ipa (or ~/Desktop/Henge.tipa with --trollstore).
+# Builds Hypostasis for iOS and writes ~/Desktop/Hypostasis.ipa (or ~/Desktop/Hypostasis.tipa with --trollstore).
 # Unsigned build, then signed ad hoc inside out with the entitlements file named by the
-# HENGE_ENTITLEMENTS environment variable (default Henge/Henge.entitlements), as Husk's
+# HYPOSTASIS_ENTITLEMENTS environment variable (default Hypostasis/Hypostasis.entitlements), as Husk's
 # package_ipa.sh does: the sideloader (SideStore, AltStore, Impactor) re-signs it
 # with the user's own certificate and keeps the entitlements it can.
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM.
@@ -13,27 +13,27 @@ unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
 TROLLSTORE=false
 [ "$1" = "--trollstore" ] && TROLLSTORE=true
-OUT="${HENGE_IPA_OUT:-$HOME/Desktop/SiliconShift.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
-[ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/SiliconShift.tipa"
+OUT="${HYPOSTASIS_IPA_OUT:-$HOME/Desktop/Hypostasis.ipa}" # HYPOSTASIS_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
+[ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/Hypostasis.tipa"
 [ -d "$IOS/deps/StikJIT.xcframework" ] || zsh "$IOS/scripts/fetch_deps.sh"
 cd "$IOS"
 # vphone's resources (OpenAVB, OpenSEP, vphoned, presets, kernel recipes). A local
 # bundle is used when VPHONE_RESOURCES or ~/Documents/Coding/vphone has one;
 # otherwise fetch_vphone_resources.sh downloads the pinned release. Packaging
 # stops if OpenAVB.bin did not land in the app.
-VR="$(zsh "$IOS/scripts/fetch_vphone_resources.sh")"
-command -v aa >/dev/null || { echo "aa (Apple Archive) is required to pack guest-resources" >&2; exit 1; }
-mkdir -p "$IOS/Henge/VPhoneResources"
-rsync -a --delete --delete-excluded --exclude '*.lproj' --exclude 'GhosttyKit_*' --exclude 'Licenses' --exclude 'guest-resources' "$VR/" "$IOS/Henge/VPhoneResources/"
-# The guest's binaries go in as one Apple Archive: sideloaders re-sign every Mach-O in an app,
-# giving these dylibs the app's entitlements, and the guest's AMFI then refuses them.
-rm -f "$IOS/Henge/VPhoneResources/guest-resources.aar"
-aa archive -d "$VR/guest-resources" -o "$IOS/Henge/VPhoneResources/guest-resources.aar"
-[ -f "$IOS/Henge/VPhoneResources/OpenAVB/OpenAVB.bin" ] || { echo "OpenAVB.bin was not copied into the app" >&2; exit 1; }
+if [ "${HYPOSTASIS_WITH_VPHONE:-0}" = "1" ]; then
+    VR="$(zsh "$IOS/scripts/fetch_vphone_resources.sh")"
+    command -v aa >/dev/null || { echo "aa (Apple Archive) is required to pack guest-resources" >&2; exit 1; }
+    mkdir -p "$IOS/Hypostasis/VPhoneResources"
+    rsync -a --delete --delete-excluded --exclude '*.lproj' --exclude 'GhosttyKit_*' --exclude 'Licenses' --exclude 'guest-resources' "$VR/" "$IOS/Hypostasis/VPhoneResources/"
+    rm -f "$IOS/Hypostasis/VPhoneResources/guest-resources.aar"
+    aa archive -d "$VR/guest-resources" -o "$IOS/Hypostasis/VPhoneResources/guest-resources.aar"
+    [ -f "$IOS/Hypostasis/VPhoneResources/OpenAVB/OpenAVB.bin" ] || { echo "OpenAVB.bin was not copied into the app" >&2; exit 1; }
+fi
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"
 mkdir -p "$IOS/build"
-xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+xcodebuild -project Hypostasis.xcodeproj -scheme Hypostasis -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
     -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
     SWIFT_ENABLE_EXPLICIT_MODULES=NO _EXPERIMENTAL_SWIFT_EXPLICIT_MODULES=NO build > "$DD.buildlog" 2>&1 || {
     # Never package what an older build left behind. Print the include stack above the
@@ -50,9 +50,9 @@ xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk ip
     exit 1
 }
 grep -E "BUILD" "$DD.buildlog" || true
-APP="$DD/Build/Products/Release-iphoneos/Henge.app"
+APP="$DD/Build/Products/Release-iphoneos/Hypostasis.app"
 rc=0
-for f in "$APP/Henge" "$APP/henge-jit.js" "$APP/PlugIns/HengeJITHelper.appex/HengeJITHelper" \
+for f in "$APP/Hypostasis" "$APP/hypostasis-jit.js" "$APP/PlugIns/HypostasisJITHelper.appex/HypostasisJITHelper" \
          "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist"; do
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done
@@ -63,13 +63,13 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/Payload"
 cp -R "$APP" "$STAGE/Payload/"
 ENT="$STAGE/entitlements.plist"
-# HENGE_ENTITLEMENTS picks another file, as for xcodebuild (Henge/Henge.personal.entitlements for a free team).
-cp "$IOS/${HENGE_ENTITLEMENTS:-Henge/Henge.entitlements}" "$ENT"
+# HYPOSTASIS_ENTITLEMENTS picks another file, as for xcodebuild (Hypostasis/Hypostasis.personal.entitlements for a free team).
+cp "$IOS/${HYPOSTASIS_ENTITLEMENTS:-Hypostasis/Hypostasis.entitlements}" "$ENT"
 BANNED_KEYS=("com.apple.private.cs.debugger" "dynamic-codesigning" "com.apple.private.skip-library-validation")
 if [ "$TROLLSTORE" = true ]; then for k in "${BANNED_KEYS[@]}"; do plutil -remove "$k" "$ENT" 2>/dev/null || true; done; fi
-SAPP="$STAGE/Payload/Henge.app"
-plutil -insert HengeBuildCommit -string "$(git -C "$IOS/.." rev-parse --short=12 HEAD 2>/dev/null || echo unknown)" "$SAPP/Info.plist"
-plutil -insert HengeBuildDate -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SAPP/Info.plist"
+SAPP="$STAGE/Payload/Hypostasis.app"
+plutil -insert HypostasisBuildCommit -string "$(git -C "$IOS/.." rev-parse --short=12 HEAD 2>/dev/null || echo unknown)" "$SAPP/Info.plist"
+plutil -insert HypostasisBuildDate -string "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SAPP/Info.plist"
 # Apple's boot ROM is fetched on the device (BootROM.swift) and must never ship. An older build folder can still
 # hold a copy from when the app bundled it, so it goes, and nothing is packaged if any is left.
 rm -f "$SAPP/AVPBooter.vmapple2.bin"

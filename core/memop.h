@@ -1,5 +1,5 @@
-#ifndef HENGEVM_MEMOP_H
-#define HENGEVM_MEMOP_H
+#ifndef HYPOSTASISVM_MEMOP_H
+#define HYPOSTASISVM_MEMOP_H
 
 #include <stdint.h>
 

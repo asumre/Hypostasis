@@ -1,5 +1,5 @@
-#ifndef HENGEVM_AUDIO_MAC_H
-#define HENGEVM_AUDIO_MAC_H
+#ifndef HYPOSTASISVM_AUDIO_MAC_H
+#define HYPOSTASISVM_AUDIO_MAC_H
 
 #include "virtio_snd.h"
 

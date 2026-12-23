@@ -1,5 +1,5 @@
-#ifndef HENGEVM_PL031_H
-#define HENGEVM_PL031_H
+#ifndef HYPOSTASISVM_PL031_H
+#define HYPOSTASISVM_PL031_H
 
 #include <stdint.h>
 

@@ -1,5 +1,5 @@
-#ifndef HENGE_TL_DMG_PRIVATE_H
-#define HENGE_TL_DMG_PRIVATE_H
+#ifndef HYPOSTASIS_TL_DMG_PRIVATE_H
+#define HYPOSTASIS_TL_DMG_PRIVATE_H
 
 #include "tl_dmg.h"
 

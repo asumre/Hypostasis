@@ -1,4 +1,4 @@
-/* Henge's AppKit, the core: responders, views, windows, events, the application and its run loop, the screen.
+/* Hypostasis's AppKit, the core: responders, views, windows, events, the application and its run loop, the screen.
    Windows are layer trees handed to the presenter; the run loop is the thread's CFRunLoop (on iOS the main thread's,
    shared with UIKit), with an event queue the presenter feeds. */
 #import "HKShim.h"
@@ -1526,7 +1526,7 @@ static void wake_perform(void *info) {}
 - (void)abortModal {}
 @end
 
-/* The app's bundle (adopted by the loader), not the host's: what Henge's AppKit reads for the app. */
+/* The app's bundle (adopted by the loader), not the host's: what Hypostasis's AppKit reads for the app. */
 NSBundle *hk_app_bundle(void) { return (__bridge NSBundle *)tl_main_bundle() ?: [NSBundle mainBundle]; }
 
 int NSApplicationMain(int argc, const char *argv[]) {
@@ -1600,7 +1600,7 @@ void hk_post_key(NSWindow *window, NSEventType type, unsigned short keycode, NSS
               @"NSDeviceBitsPerSample" : @8,
               @"NSDeviceColorSpaceName" : @"NSCalibratedRGBColorSpace" };
 }
-- (NSString *)localizedName { return @"Henge"; }
+- (NSString *)localizedName { return @"Hypostasis"; }
 - (NSColorSpace *)colorSpace { return cls_msg([NSColorSpace class], @selector(sRGBColorSpace)); }
 - (NSInteger)depth { return 0x208; }
 - (NSInteger)maximumFramesPerSecond { return 60; }

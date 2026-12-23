@@ -1,4 +1,4 @@
-/* Henge's AppKit, the Mac-only C calls a Mac app makes outside AppKit: Carbon and ApplicationServices (HIToolbox
+/* Hypostasis's AppKit, the Mac-only C calls a Mac app makes outside AppKit: Carbon and ApplicationServices (HIToolbox
    events and text input sources, accessibility, printing), CoreGraphics's displays, windows and events (one virtual
    display, the presenter's), CoreVideo's display link (a real 60 Hz timer thread), the keychain and authorization,
    LaunchServices and Apple events, SystemConfiguration, and a few others. Calls that would hand back something the

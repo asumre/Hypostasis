@@ -1,0 +1,110 @@
+# .github/workflows/build-xcode-ipa.yml
+#
+# Builds Hypostasis.ipa and Hypostasis.tipa (TrollStore Lite / Dopamine) on GitHub Actions
+# using XcodeGen + xcodebuild on macos-15 (deployment target iOS 17.0).
+
+name: Build Hypostasis (Xcode)
+
+on:
+  workflow_dispatch: {}
+
+env:
+  HUSK: ${{ github.workspace }}/Husk
+  IOS_DEPS: ${{ github.workspace }}/Husk/build/ios-arm64/sysroot
+
+jobs:
+  build-xcode:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out Hypostasis
+        uses: actions/checkout@v4
+        with:
+          path: Hypostasis
+
+      - name: Check out Husk (libslirp, glib, rppairing, StikJIT)
+        uses: actions/checkout@v4
+        with:
+          repository: Leviidev/Husk
+          path: Husk
+
+      - name: Cache Husk iOS dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            Husk/third_party/build
+            Husk/build
+          key: husk-ios-arm64-${{ hashFiles('Husk/scripts/build_ios.sh', 'Husk/scripts/fetch_sources.sh') }}
+
+      - name: Install build tools
+        run: |
+          set -euxo pipefail
+          brew install xcodegen cmake meson ninja pkg-config
+          rustup target add aarch64-apple-ios || {
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            rustup target add aarch64-apple-ios
+          }
+
+      - name: Fetch and build Husk iOS libraries
+        working-directory: Husk
+        run: |
+          set -euxo pipefail
+          bash scripts/fetch_sources.sh
+          bash scripts/build_ios.sh libffi glib libslirp
+          bash scripts/build_rppairing_ios.sh
+
+      - name: Copy prebuilt deps into Hypostasis
+        working-directory: Hypostasis
+        run: zsh ios/scripts/fetch_deps.sh
+
+      - name: Build restore stack (libhypostasisrestore.a)
+        working-directory: Hypostasis
+        run: zsh tools/build_ios_restore.sh
+
+      - name: Build engine static libraries (libhypostasisvm.a, libhypostasistl.a)
+        working-directory: Hypostasis
+        run: make ios-lib
+
+      - name: Package Hypostasis.ipa via XcodeGen + xcodebuild
+        working-directory: Hypostasis
+        env:
+          HYPOSTASIS_IPA_OUT: ${{ github.workspace }}/Hypostasis/dist/Hypostasis.ipa
+        run: |
+          set -euxo pipefail
+          mkdir -p dist
+          zsh ios/scripts/package_ipa.sh
+
+      - name: Package Hypostasis.tipa (TrollStore Lite / Dopamine)
+        working-directory: Hypostasis
+        env:
+          HYPOSTASIS_ENTITLEMENTS: Hypostasis/Hypostasis.trollstore.entitlements
+        run: |
+          set -euxo pipefail
+          zsh ios/scripts/package_ipa.sh --trollstore
+          cp "$HOME/Desktop/Hypostasis.tipa" dist/Hypostasis.tipa
+
+      - name: Verify no Apple firmware / boot ROM in outputs
+        working-directory: Hypostasis
+        run: |
+          set -euxo pipefail
+          for pkg in dist/Hypostasis.ipa dist/Hypostasis.tipa; do
+            if unzip -l "$pkg" | grep -iE 'AVPBooter|AVPSEPBooter|\.ipsw'; then
+              echo "Apple firmware detected inside $pkg!" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload Hypostasis.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hypostasis-ipa-${{ github.sha }}
+          path: Hypostasis/dist/Hypostasis.ipa
+          if-no-files-found: error
+
+      - name: Upload Hypostasis.tipa (TrollStore Lite)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hypostasis-tipa-${{ github.sha }}
+          path: Hypostasis/dist/Hypostasis.tipa
+          if-no-files-found: error

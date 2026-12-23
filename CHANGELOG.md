@@ -6,7 +6,7 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
-### iPhone guest (SiliconShift)
+### iPhone guest (Hypostasis)
 - Install > iPhone downloads an iPhone 16 IPSW and the cloudOS boot chain, patches them with vphone's
   `standard` preset and restores them in Monolith, the same pipeline HomePod mini and HomeView already use.
 - A failed install, or the app being closed during one, keeps what it had: "Continue with install" picks
@@ -19,7 +19,7 @@ Every change keeps its original author in the git history.
   engine now ends a finished installer session (vphone's GPU-driver recovery) and starts the real restore
   in the same launch, instead of demanding the app be closed and opened again.
 
-### Installing a Mac (SiliconShift)
+### Installing a Mac (Hypostasis)
 - A failed restore stops its installer machine instead of leaving it running, so "Continue with install"
   runs in the same launch as the failure, and a Mac installed in this launch can be started right away
   instead of after closing and opening the app.
@@ -98,7 +98,7 @@ Based on upstream `main` at b744a78.
 - At launch, LocalDevVPN is connected first when it is off.
   — [braedonsaunders](https://github.com/braedonsaunders/Henge) (upstream PR #3)
 - JIT on cellular: explains the failure and retries instead of blaming LocalDevVPN.
-- Personal (free) teams can sign the app: `HENGE_ENTITLEMENTS`.
+- Personal (free) teams can sign the app: `HYPOSTASIS_ENTITLEMENTS`.
   — both: [hungbenjamin402](https://github.com/hungbenjamin402/Henge)
 
 ### New in this fork
@@ -108,13 +108,13 @@ Based on upstream `main` at b744a78.
   - *Faster disk writes* (on): `F_BARRIERFSYNC` instead of a full `fsync`.
   - *Quicker wake from idle* (off): an idle CPU watches for work for 50 µs before sleeping.
   - *Superblocks (experimental)* (off): translated code runs on past conditional branches.
-  - `Documents/henge-env.txt` still overrides everything.
+  - `Documents/hypostasis-env.txt` still overrides everything.
 - **Hide the session controls**: a button left of Keyboard hides the bar over the Mac; a
   four-finger tap brings it back (a hint says so the first three times). iPadOS's own
   three-finger undo/copy/paste bar is turned off inside the session so it doesn't interfere.
 - Merges kept the Xcode 27 build: the built-in StikJIT helper and the Liquid Glass icon stay
   (the m4 fork's Xcode 16 changes, which remove them, are left out).
-- Display name back to *Henge*; version 0.2.0 (100) so sideloading stores treat it as an update.
+- Display name back to *Hypostasis*; version 0.2.0 (100) so sideloading stores treat it as an update.
 
 ### Not included
 - `HV_GROUPS` (grouped memory accesses): upstream measured it no faster and it fills the JIT
@@ -124,4 +124,4 @@ Based on upstream `main` at b744a78.
 
 As upstream (see README): Xcode 27, `xcodegen`, `meson`, `rustup` with `aarch64-apple-ios`,
 and a built [Husk](https://github.com/Leviidev/Husk) at `~/Documents/Coding/Husk`. Only Husk's
-`build_ios.sh libffi glib libslirp` and `build_rppairing_ios.sh` are needed for Henge.
+`build_ios.sh libffi glib libslirp` and `build_rppairing_ios.sh` are needed for Hypostasis.

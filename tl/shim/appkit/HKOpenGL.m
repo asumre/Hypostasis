@@ -1317,7 +1317,7 @@ HK_GL_FN(const GLubyte *, glGetString, (GLenum name)) {
                        "GL_ARB_shader_objects GL_ARB_fragment_shader GL_ARB_vertex_shader GL_EXT_bgra",
                  real ? real : "");
         const char *es = (const char *)R.GetString(GL_VERSION);
-        asprintf(&ver, "2.1 Henge (%s)", es ? es : "OpenGL ES");
+        asprintf(&ver, "2.1 Hypostasis (%s)", es ? es : "OpenGL ES");
         const char *r = (const char *)R.GetString(GL_RENDERER);
         asprintf(&renderer, "%s", r ? r : "Apple GPU");
     }

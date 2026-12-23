@@ -1,4 +1,4 @@
-/* Henge's AppKit, controls and the other view classes a Mac app uses or subclasses: cells, controls (buttons, text
+/* Hypostasis's AppKit, controls and the other view classes a Mac app uses or subclasses: cells, controls (buttons, text
    fields, image views, pop-up buttons, scrollers), effect views, the window frame classes, and the accessibility
    element classes. Controls keep their values in their cell, as AppKit's do, and draw themselves plainly with
    CoreGraphics and CoreText (arm64 values: NSTextAlignment left 0, center 1, right 2). */

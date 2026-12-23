@@ -1,5 +1,5 @@
-#ifndef HENGEVM_BDIF_H
-#define HENGEVM_BDIF_H
+#ifndef HYPOSTASISVM_BDIF_H
+#define HYPOSTASISVM_BDIF_H
 
 #include "disk.h"
 #include "machine.h"

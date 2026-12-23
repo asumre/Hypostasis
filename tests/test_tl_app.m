@@ -1,4 +1,4 @@
-/* The app's glue for Mac apps with windows (ios/Henge/Native/henge-tl-app.m) on the Mac: the same loading, switches,
+/* The app's glue for Mac apps with windows (ios/Hypostasis/Native/hypostasis-tl-app.m) on the Mac: the same loading, switches,
    bindings and window hand-off the phone uses, with iOS's library names (so Mac-only libraries are refused as on
    iOS; symbols Mac libraries have beyond iOS's are not, which tl/tools/tlios checks instead). Windows are drawn to
    PNG files every few seconds.
@@ -12,18 +12,18 @@
 #include <sys/mman.h>
 #include <stdatomic.h>
 
-#include "henge-ios-jit.h"
-#include "henge-tl.h"
+#include "hypostasis-ios-jit.h"
+#include "hypostasis-tl.h"
 #include "jit_region.h"
 
 static HvJitRegion jit;
-static HengeDualMapping mapping;
-_Atomic int henge_tl_ran;
-int henge_vm_state(void) { return 0; }
-HengeDualMapping *henge_ios_jit_get_mapping(void) { return &mapping; }
+static HypostasisDualMapping mapping;
+_Atomic int hypostasis_tl_ran;
+int hypostasis_vm_state(void) { return 0; }
+HypostasisDualMapping *hypostasis_ios_jit_get_mapping(void) { return &mapping; }
 /* The Mac has room enough; TEST_TL_ROOM=1 holds what the phone holds (with TL_MAX_MAP_GB=8, about as tight as iOS):
    64 GB aligned to 32, blocks at +0 (40 GB) and +48 GB (16 GB), the 8 GB between them left for others. */
-int henge_ios_take_high_room(void **base, size_t *bytes) {
+int hypostasis_ios_take_high_room(void **base, size_t *bytes) {
     if (!getenv("TEST_TL_ROOM")) return 0;
     size_t all = (size_t)96 << 30;
     void *p = mmap(NULL, all, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -38,16 +38,16 @@ int henge_ios_take_high_room(void **base, size_t *bytes) {
 static NSString *g_dir;
 static int g_n;
 
-static void changed(void) { fprintf(stderr, "test_tl_app: %d windows\n", henge_tl_app_window_count()); }
+static void changed(void) { fprintf(stderr, "test_tl_app: %d windows\n", hypostasis_tl_app_window_count()); }
 
 static void snap(CFRunLoopTimerRef t, void *info) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        int n = henge_tl_app_window_count();
+        int n = hypostasis_tl_app_window_count();
         for (int i = 0; i < n; i++) {
-            CALayer *root = (__bridge CALayer *)henge_tl_app_window_layer(i);
+            CALayer *root = (__bridge CALayer *)hypostasis_tl_app_window_layer(i);
             double x, y, w, h;
-            henge_tl_app_window_frame(i, &x, &y, &w, &h);
+            hypostasis_tl_app_window_frame(i, &x, &y, &w, &h);
             size_t W = (size_t)w * 2, H = (size_t)h * 2;
             MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
             td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
@@ -111,21 +111,21 @@ int main(int argc, char **argv) {
         }
         setenv("HV_JIT_SPLIT", "1", 1);
         if (hv_jit_region_open(&jit, (getenv("TEST_TL_APP_MB") ? atoi(getenv("TEST_TL_APP_MB")) : 1536) << 20)) return 1; /* the phone's largest code cache */
-        mapping = (HengeDualMapping){.rx_addr = (uint8_t *)jit.base, .rw_addr = (uint8_t *)jit.base + jit.rw_diff, .size = jit.capacity * 4};
+        mapping = (HypostasisDualMapping){.rx_addr = (uint8_t *)jit.base, .rw_addr = (uint8_t *)jit.base + jit.rw_diff, .size = jit.capacity * 4};
         g_dir = @(argv[2]);
         [[NSFileManager defaultManager] createDirectoryAtPath:g_dir withIntermediateDirectories:YES attributes:nil error:nil];
         double every = argc > 3 ? atof(argv[3]) : 5;
         /* NSParagraphStyle, string drawing: UIKit always has UIFoundation loaded on iOS. */
         dlopen("/System/Library/PrivateFrameworks/UIFoundation.framework/UIFoundation", RTLD_LAZY);
-        henge_tl_app_set_screen(1180, 680, 2);
-        henge_tl_app_on_change(changed);
+        hypostasis_tl_app_set_screen(1180, 680, 2);
+        hypostasis_tl_app_on_change(changed);
         /* Loaded on another thread, as the app does (MacAppScreen loads off the main thread). */
         static char err[512] = "";
         __block int rc = 0;
         const char *app = argv[1];
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            rc = henge_tl_app_load(app, err, sizeof err);
+            rc = hypostasis_tl_app_load(app, err, sizeof err);
             dispatch_semaphore_signal(done);
         });
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
@@ -135,6 +135,6 @@ int main(int argc, char **argv) {
         }
         CFRunLoopTimerRef t = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + every, every, 0, 0, snap, NULL);
         CFRunLoopAddTimer(CFRunLoopGetMain(), t, kCFRunLoopCommonModes);
-        return henge_tl_app_run();
+        return hypostasis_tl_app_run();
     }
 }

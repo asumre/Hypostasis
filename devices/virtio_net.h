@@ -1,5 +1,5 @@
-#ifndef HENGEVM_VIRTIO_NET_H
-#define HENGEVM_VIRTIO_NET_H
+#ifndef HYPOSTASISVM_VIRTIO_NET_H
+#define HYPOSTASISVM_VIRTIO_NET_H
 
 #include "virtio.h"
 

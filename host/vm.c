@@ -149,7 +149,7 @@ static void on_ill(int sig, siginfo_t *info, void *ctx) {
     int in_rx = pc >= rx && pc < rx + size;
     int fetch = (uint64_t)(uintptr_t)info->si_addr == pc;
     if (sig == SIGILL || in_rx || fetch) {
-        fprintf(stderr, "hengevm: signal %d in translated code: pc %llx (rx %llx size %llx used %llx, pc is rx%+lld), full flushes %llu, lr %llx, addr %p\n",
+        fprintf(stderr, "hypostasisvm: signal %d in translated code: pc %llx (rx %llx size %llx used %llx, pc is rx%+lld), full flushes %llu, lr %llx, addr %p\n",
                 sig, (unsigned long long)pc, (unsigned long long)rx, (unsigned long long)size, (unsigned long long)used, (long long)(pc - rx),
                 (unsigned long long)m.stats.block_flushes, (unsigned long long)uc->uc_mcontext->__ss.__lr, info->si_addr);
         for (int i = 0; i < 29; i++) fprintf(stderr, "x%d=%llx%c", i, (unsigned long long)uc->uc_mcontext->__ss.__x[i], i % 6 == 5 ? '\n' : ' ');
@@ -291,7 +291,7 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
                      c->jit_rw ? (char *)c->jit_rw + jit : NULL, sep_jit) != 0)
         return fail(err, errlen, "Cannot start the SEP core.");
     if (board.net && !c->no_net) {
-        if (hv_net_attach(&m, board.net) != 0) fprintf(stderr, "hengevm: user-mode network unavailable\n");
+        if (hv_net_attach(&m, board.net) != 0) fprintf(stderr, "hypostasisvm: user-mode network unavailable\n");
         else net_on = 1;
     }
     sound_on = board.snd && !c->no_sound;
@@ -400,7 +400,7 @@ static void *secondary_thread(void *arg) {
     hv_vm_cpu_qos();
     int r = hv_run(c);
     if (!c->halted)
-        fprintf(stderr, "hengevm: cpu %u stopped (%s) at pc %llx el%u\n", c->index, hv_vm_reason_name(r),
+        fprintf(stderr, "hypostasisvm: cpu %u stopped (%s) at pc %llx el%u\n", c->index, hv_vm_reason_name(r),
                 (unsigned long long)c->pc, c->el);
     return NULL;
 }
@@ -414,13 +414,13 @@ void hv_vm_link_flap(void) {
         hv_dev_lock(&m);
         hv_virtio_net_set_link(board.net, 0);
         hv_dev_unlock(&m);
-        fprintf(stderr, "hengevm: network link down (after a resume)\n");
+        fprintf(stderr, "hypostasisvm: network link down (after a resume)\n");
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             if (!machine_created || !board.net) return;
             hv_dev_lock(&m);
             hv_virtio_net_set_link(board.net, 1);
             hv_dev_unlock(&m);
-            fprintf(stderr, "hengevm: network link up\n");
+            fprintf(stderr, "hypostasisvm: network link up\n");
         });
     });
 }
@@ -477,7 +477,7 @@ int hv_vm_finish_pause(void) {
     hv_dev_lock(&m);
     int idle = hv_virtio_blk_idle(board.root_blk) && hv_virtio_blk_idle(board.aux_blk);
     hv_dev_unlock(&m);
-    if (!idle) fprintf(stderr, "hengevm: pause: disk requests still in flight; it cannot be saved like this\n");
+    if (!idle) fprintf(stderr, "hypostasisvm: pause: disk requests still in flight; it cannot be saved like this\n");
     pause_clean = idle;
     hv_vm_flush_disks();
     set_pause_state(2);
@@ -643,7 +643,7 @@ static int left_user, left_click, left_sent; /* only the pointer queue touches t
 static dispatch_queue_t pointer_queue(void) {
     static dispatch_queue_t q;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ q = dispatch_queue_create("henge.pointer", DISPATCH_QUEUE_SERIAL); });
+    dispatch_once(&once, ^{ q = dispatch_queue_create("hypostasis.pointer", DISPATCH_QUEUE_SERIAL); });
     return q;
 }
 

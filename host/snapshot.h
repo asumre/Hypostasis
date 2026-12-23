@@ -1,5 +1,5 @@
-#ifndef HENGEVM_SNAPSHOT_H
-#define HENGEVM_SNAPSHOT_H
+#ifndef HYPOSTASISVM_SNAPSHOT_H
+#define HYPOSTASISVM_SNAPSHOT_H
 
 #include <stddef.h>
 #include <stdint.h>

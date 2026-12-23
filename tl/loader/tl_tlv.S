@@ -1,4 +1,4 @@
-// Thread-local variable access for images Henge's loader maps (tl_loader.c).
+// Thread-local variable access for images Hypostasis's loader maps (tl_loader.c).
 // x0 = descriptor {thunk, key, offset}; returns the variable's address in x0.
 // Like dyld's: every register but x0, x16 and x17 is preserved.
     .text

@@ -1,5 +1,5 @@
-#ifndef HENGEVM_DISK_H
-#define HENGEVM_DISK_H
+#ifndef HYPOSTASISVM_DISK_H
+#define HYPOSTASISVM_DISK_H
 
 #include <stdint.h>
 

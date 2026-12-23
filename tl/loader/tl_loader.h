@@ -1,16 +1,16 @@
-#ifndef HENGE_TL_LOADER_H
-#define HENGE_TL_LOADER_H
+#ifndef HYPOSTASIS_TL_LOADER_H
+#define HYPOSTASIS_TL_LOADER_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-/* Henge's Mach-O loader for the Mac-app translation layer: loads an arm64
+/* Hypostasis's Mach-O loader for the Mac-app translation layer: loads an arm64
    macOS executable and the frameworks inside its bundle without dyld, binds
    their imports to the host's own libraries (iOS's, or a shim), registers
    them with the Objective-C and Swift runtimes, and runs them in-process.
 
    Why not dyld: on a TXM device (every device iOS 27 supports) an app cannot
-   make new pages executable; Henge gets one executable region per launch
+   make new pages executable; Hypostasis gets one executable region per launch
    from a debugger. Code goes into that region, written through its writable
    alias; every other segment is ordinary memory placed at the same distance
    from the code as in the file, so PC-relative references still land. */
@@ -67,7 +67,7 @@ typedef struct TlHost {
 /* A region shaped like iOS's (an RX mapping plus an RW alias of the same
    pages) made on this Mac, for tests. 0, or -1. */
 int tl_host_init_split(TlHost *host, size_t bytes);
-/* Use an executable region the host already has (iOS: Henge's JIT region). */
+/* Use an executable region the host already has (iOS: Hypostasis's JIT region). */
 void tl_host_init_region(TlHost *host, void *rx, void *rw, size_t bytes);
 
 /* Loads the executable at path (thin or universal; the arm64 slice), its
@@ -82,7 +82,7 @@ int tl_adopt_main_bundle(const char *app_path);
 void tl_main_bundle_for_everyone(void);
 /* A process started inside the app (namespace ns) runs as the app at app_path (its main bundle for its own code). */
 void tl_adopt_ns_bundle(int ns, const char *app_path);
-/* The adopted bundle (an NSBundle *), or NULL: for host code acting for the app (Henge's AppKit). */
+/* The adopted bundle (an NSBundle *), or NULL: for host code acting for the app (Hypostasis's AppKit). */
 void *tl_main_bundle(void);
 /* Calls the executable's main. */
 int tl_run_main(TlImage *exe, int argc, const char **argv, const char **envp);
